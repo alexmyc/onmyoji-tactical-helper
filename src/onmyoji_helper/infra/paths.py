@@ -63,7 +63,7 @@ def get_appdata_cache_path(filename: str = "cache_db.enc") -> str:
 
 
 def has_demo_default_flag(base_dir: str | None = None) -> bool:
-    """Returns True when `data/demo_default.flag` is bundled (HR / Recruiter Demo Edition)."""
+    """Returns True when `data/demo_default.flag` is bundled (Offline Evaluation Sandbox)."""
     if os.environ.get("ONMYOJI_IGNORE_DEMO_FLAG") == "1":
         return False
     root = os.path.abspath(base_dir) if base_dir else get_app_base_dir()

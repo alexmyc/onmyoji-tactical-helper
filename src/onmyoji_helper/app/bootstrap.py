@@ -183,6 +183,7 @@ def _draft_ocr_worker(
                 is_combat_active=bool(
                     tactical_mgr.is_active_session and tactical_mgr.battle_has_started
                 ),
+                multi_char_shorts=repository.sorted_multi_shorts,
             )
 
             if snapshot.should_reset_battle:
@@ -307,6 +308,7 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _verify_smoke_check_imports(demo_mode: bool) -> None:
     """Eagerly imports core & platform modules during `--smoke-check` so missing `.pyd` deps fail fast."""
     import onmyoji_helper.decision.llm_engine  # noqa: F401
+    import onmyoji_helper.domain.draft_matcher  # noqa: F401
     import onmyoji_helper.infra.auth_service  # noqa: F401
     import onmyoji_helper.infra.sheets_sync_store  # noqa: F401
     import onmyoji_helper.infra.win32_privilege  # noqa: F401
@@ -462,9 +464,15 @@ def run_application(argv: list[str] | None = None) -> None:
     if is_public_sandbox:
         app.lbl_status.config(text="Offline Demo Ready — Click [Offline Demo]")
 
-    root.after(200, _process_ui_queue, root, app, ui_queue)
+    def _on_main_window_close() -> None:
+        try:
+            tactical_mgr.close_ui_sync(unload_models=True)
+        except Exception as exc:
+            logger.debug(f"[Bootstrap] Shutdown cleanup note: {exc}")
+        root.destroy()
 
-    tactical_mgr.models.warmup_in_background()
+    root.protocol("WM_DELETE_WINDOW", _on_main_window_close)
+    root.after(200, _process_ui_queue, root, app, ui_queue)
 
     worker_thread = threading.Thread(
         target=_draft_ocr_worker,

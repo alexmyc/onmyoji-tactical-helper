@@ -27,7 +27,7 @@ from onmyoji_helper.domain.public_demo_data import (
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.auth_service import check_activation, get_auth_csv_url
 from onmyoji_helper.infra.env_loader import parse_dotenv_file
-from onmyoji_helper.infra.logger_setup import setup_runtime_logger
+from onmyoji_helper.infra.logger_setup import setup_runtime_logger, should_enable_file_logging
 from onmyoji_helper.infra.paths import DEMO_DEFAULT_FLAG_FILE, has_demo_default_flag
 from onmyoji_helper.infra.sheets_sync_store import (
     clear_memory_cache,
@@ -196,8 +196,8 @@ run_application(["--demo", "--smoke-exit-ms", "800"])
         assert proc.returncode == 0, f"Cross-platform --demo smoke failed:\n{proc.stderr}"
 
 
-def test_hr_demo_narrow_ui_labels_and_widget_constraints() -> None:
-    """Verifies HR Demo playbook/status strings stay compact (`<= 14` chars, no 'Sandbox' bloat)."""
+def test_eval_sandbox_narrow_ui_labels_and_widget_constraints() -> None:
+    """Verifies Offline Evaluation Sandbox playbook labels stay compact (`<= 14` chars, no 'Sandbox' bloat)."""
     for sys_key in PUBLIC_DEMO_SYSTEMS:
         assert "Sandbox" not in sys_key
         assert len(sys_key) <= 14, f"Demo playbook label too wide for narrow 520px header: {sys_key!r}"
@@ -230,7 +230,7 @@ def test_force_lite_engine_local_gguf_path_and_warning_log_level(
     monkeypatch.setenv("LOCAL_LLM_MODEL_PATH", "data/models/friend_quant.gguf")
     assert resolve_configured_gguf_path("nonexistent.gguf") == str(fake_gguf)
 
-    # Hardened Friend Edition WARNING log-level override
+    # Hardened Edition WARNING log-level override
     monkeypatch.setenv("ONMYOJI_LOG_LEVEL", "WARNING")
     log_instance = setup_runtime_logger(log_dir=str(tmp_path / "logs"), install_hooks=False)
     assert log_instance.level == logging.WARNING
@@ -258,28 +258,51 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     assert "chcp 65001" in bat_text
 
     # 1. Verify all 4 profile specs
-    assert set(build_release.PROFILES.keys()) == {"personal", "hr-demo", "friend-full", "friend-lite"}
+    assert set(build_release.PROFILES.keys()) == {
+        "hardened-full",
+        "hardened-lite",
+        "eval-sandbox",
+        "standard-full",
+    }
 
-    p_personal = build_release.resolve_profile_spec(build_release.parse_args(["--profile", "personal"]), is_tty=False)
-    assert p_personal.output_folder_name == "OnmyojiHelper_Personal"
-    assert p_personal.include_local_env is True and p_personal.write_demo_default_flag is False
+    p_hfull = build_release.resolve_profile_spec(
+        build_release.parse_args(["--profile", "hardened-full"]), is_tty=False
+    )
+    assert p_hfull.output_folder_name == "OnmyojiHelper_Hardened_Full"
+    assert p_hfull.compile_cython is True
+    assert p_hfull.include_local_env is True and p_hfull.include_local_gguf is True
+    assert p_hfull.default_log_level == "WARNING" and p_hfull.require_uac_admin is True
 
-    p_hr = build_release.resolve_profile_spec(build_release.parse_args(["--profile", "hr-demo"]), is_tty=False)
-    assert p_hr.output_folder_name == "OnmyojiHelper_HR_Demo"
-    assert p_hr.include_local_env is False
-    assert p_hr.write_demo_default_flag is True
-    assert p_hr.create_win64_zip is True and p_hr.zip_filename == "OnmyojiHelper_HR_Demo_Win64.zip"
-    assert p_hr.require_uac_admin is False
+    p_hlite = build_release.resolve_profile_spec(
+        build_release.parse_args(["--profile", "hardened-lite"]), is_tty=False
+    )
+    assert p_hlite.output_folder_name == "OnmyojiHelper_Hardened_Lite"
+    assert p_hlite.compile_cython is True
+    assert p_hlite.include_local_env is True and p_hlite.exclude_llama_cpp is True
+    assert p_hlite.force_lite_engine is True and p_hlite.default_log_level == "WARNING"
 
-    p_ffull = build_release.resolve_profile_spec(build_release.parse_args(["--profile", "friend-full"]), is_tty=False)
-    assert p_ffull.output_folder_name == "OnmyojiHelper_Friend_Full"
-    assert p_ffull.include_local_env is True and p_ffull.include_local_gguf is True
-    assert p_ffull.default_log_level == "WARNING"
+    p_eval = build_release.resolve_profile_spec(
+        build_release.parse_args(["--profile", "eval-sandbox"]), is_tty=False
+    )
+    assert p_eval.output_folder_name == "OnmyojiHelper_Evaluation_Sandbox"
+    assert p_eval.compile_cython is True
+    assert p_eval.include_local_env is False
+    assert p_eval.write_demo_default_flag is True
+    assert p_eval.create_win64_zip is True
+    assert p_eval.zip_filename == "OnmyojiHelper_Evaluation_Sandbox_Win64.zip"
+    assert p_eval.require_uac_admin is False
 
-    p_flite = build_release.resolve_profile_spec(build_release.parse_args(["--profile", "friend-lite"]), is_tty=False)
-    assert p_flite.output_folder_name == "OnmyojiHelper_Friend_Lite"
-    assert p_flite.include_local_env is True and p_flite.exclude_llama_cpp is True
-    assert p_flite.force_lite_engine is True and p_flite.default_log_level == "WARNING"
+    p_sfull = build_release.resolve_profile_spec(
+        build_release.parse_args(["--profile", "standard-full"]), is_tty=False
+    )
+    assert p_sfull.output_folder_name == "OnmyojiHelper_Standard_Full"
+    assert p_sfull.compile_cython is False
+    assert p_sfull.include_local_env is True and p_sfull.include_local_gguf is True
+    assert p_sfull.write_demo_default_flag is False and p_sfull.require_uac_admin is True
+
+    # Default (no --profile, non-TTY) must resolve safely to credential-free `eval-sandbox`
+    p_default = build_release.resolve_profile_spec(build_release.parse_args([]), is_tty=False)
+    assert p_default.key == "eval-sandbox"
 
     # 2. Verify GGUF discovery ignores `mmproj*` vision projectors and picks chat GGUF
     fake_lm = tmp_path / "lm_studio"
@@ -298,32 +321,34 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     orig_content = "ONMYOJI_AUTH_CSV_URL=mock_whitelist_endpoint\nONMYOJI_SHEET_DICT_MAP=sheet123\n"
     src_env.write_text(orig_content, encoding="utf-8")
 
-    dst_ffull_env = tmp_path / "dist_ffull" / "data" / ".env"
+    dst_hfull_env = tmp_path / "dist_hfull" / "data" / ".env"
     build_release.rewrite_packaged_dotenv(
         str(src_env),
-        str(dst_ffull_env),
+        str(dst_hfull_env),
         updates={"LOCAL_LLM_MODEL_PATH": "data/models/gemma.gguf", "ONMYOJI_LOG_LEVEL": "WARNING"},
         remove_keys={"FORCE_LITE_ENGINE"},
     )
     assert src_env.read_text(encoding="utf-8") == orig_content
-    parsed_ffull = parse_dotenv_file(str(dst_ffull_env))
-    assert parsed_ffull["ONMYOJI_AUTH_CSV_URL"] == "mock_whitelist_endpoint"
-    assert parsed_ffull["LOCAL_LLM_MODEL_PATH"] == "data/models/gemma.gguf"
-    assert parsed_ffull["ONMYOJI_LOG_LEVEL"] == "WARNING"
+    parsed_hfull = parse_dotenv_file(str(dst_hfull_env))
+    assert parsed_hfull["ONMYOJI_AUTH_CSV_URL"] == "mock_whitelist_endpoint"
+    assert parsed_hfull["LOCAL_LLM_MODEL_PATH"] == "data/models/gemma.gguf"
+    assert parsed_hfull["ONMYOJI_LOG_LEVEL"] == "WARNING"
 
-    dst_flite_env = tmp_path / "dist_flite" / "data" / ".env"
+    dst_hlite_env = tmp_path / "dist_hlite" / "data" / ".env"
     build_release.rewrite_packaged_dotenv(
-        str(dst_ffull_env),
-        str(dst_flite_env),
+        str(dst_hfull_env),
+        str(dst_hlite_env),
         updates={"FORCE_LITE_ENGINE": "1", "ONMYOJI_LOG_LEVEL": "WARNING"},
         remove_keys={"LOCAL_LLM_MODEL_PATH"},
     )
-    parsed_flite = parse_dotenv_file(str(dst_flite_env))
-    assert parsed_flite["FORCE_LITE_ENGINE"] == "1"
-    assert "LOCAL_LLM_MODEL_PATH" not in parsed_flite
+    parsed_hlite = parse_dotenv_file(str(dst_hlite_env))
+    assert parsed_hlite["FORCE_LITE_ENGINE"] == "1"
+    assert "LOCAL_LLM_MODEL_PATH" not in parsed_hlite
 
-    # 4. Verify PyInstaller command includes hidden `.pyd` third-party dependencies per profile
-    for prof_key in ("personal", "hr-demo", "friend-full", "friend-lite"):
+    # 4. Verify PyInstaller command includes hidden third-party dependencies per profile
+    sample_mods = [("onmyoji_helper.app.bootstrap", "onmyoji_helper/app", "bootstrap.py")]
+    sample_pyds = [("onmyoji_helper.app.bootstrap", "onmyoji_helper/app", "bootstrap.cp312-win_amd64.pyd")]
+    for prof_key in ("hardened-full", "hardened-lite", "eval-sandbox", "standard-full"):
         spec = build_release.PROFILES[prof_key]
         cmd = build_release.build_pyinstaller_command(
             project_root=str(root_dir),
@@ -331,12 +356,19 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
             work_dir=str(tmp_path / "work"),
             pyi_dist_holder=str(tmp_path / "dist_sub"),
             staged_bootstrap="run_app.py",
-            staged_pyds=[],
+            staged_pyds=(sample_pyds if spec.compile_cython else []),
             packages=["onmyoji_helper"],
             spec=spec,
+            modules=sample_mods,
             has_llama_cpp=True,
         )
         joined = " ".join(cmd)
+        assert "--hidden-import=onmyoji_helper.app.bootstrap" in joined
+        if spec.compile_cython:
+            assert "--add-binary=bootstrap.cp312-win_amd64.pyd;onmyoji_helper/app" in joined
+        else:
+            assert "bootstrap.cp312-win_amd64.pyd" not in joined
+
         for req_common in (
             "win32gui",
             "win32con",
@@ -352,13 +384,13 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
         ):
             assert f"--hidden-import={req_common}" in joined, f"Missing {req_common} in {prof_key}"
 
-        if prof_key in ("personal", "friend-full", "friend-lite"):
+        if prof_key in ("hardened-full", "hardened-lite", "standard-full"):
             for req_cv in ("ultralytics", "rapidocr_onnxruntime", "onnxruntime", "torch", "torchvision"):
                 assert f"--hidden-import={req_cv}" in joined
             assert "--collect-all=ultralytics" in joined
             assert "--collect-all=rapidocr_onnxruntime" in joined
 
-        if prof_key in ("personal", "friend-full"):
+        if prof_key in ("hardened-full", "standard-full"):
             assert "--collect-all=llama_cpp" in joined
         else:
             assert "--exclude-module=llama_cpp" in joined
@@ -377,3 +409,56 @@ def test_smoke_check_cli_exits_zero() -> None:
     )
     if "TclError" not in proc.stderr:
         assert proc.returncode == 0, f"--smoke-check failed:\n{proc.stderr}"
+
+
+def test_frozen_executable_creates_zero_log_files_unless_explicitly_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Ensures frozen `.exe` builds never create `logs/` or `*.log` files by default, while
+    `ONMYOJI_ENABLE_FILE_LOG=1` explicitly opts back in for debugging.
+    """
+    import inspect
+
+    from onmyoji_helper.ui.main_window import OnmyojiHelperUI
+
+    # Confirm temporary diagnostic UI callback has been removed
+    assert "debug_callback" not in inspect.signature(OnmyojiHelperUI.__init__).parameters
+
+    monkeypatch.delenv("ONMYOJI_ENABLE_FILE_LOG", raising=False)
+    monkeypatch.delenv("ONMYOJI_DISABLE_FILE_LOG", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "stdout", None)
+
+    assert should_enable_file_logging() is False
+
+    frozen_log_dir = tmp_path / "frozen_logs"
+    log_inst = setup_runtime_logger(
+        log_dir=str(frozen_log_dir),
+        install_hooks=False,
+        reset_handlers=True,
+    )
+    log_inst.info("Frozen runtime info test")
+    log_inst.warning("Frozen runtime warning test")
+    log_inst.error("Frozen runtime error test")
+
+    assert not frozen_log_dir.exists()
+    assert list(tmp_path.rglob("*.log")) == []
+
+    # Explicit opt-in flag restores rotating file logging even when frozen
+    monkeypatch.setenv("ONMYOJI_ENABLE_FILE_LOG", "1")
+    assert should_enable_file_logging() is True
+
+    opt_in_log_dir = tmp_path / "opt_in_logs"
+    log_inst = setup_runtime_logger(
+        log_dir=str(opt_in_log_dir),
+        install_hooks=False,
+        reset_handlers=True,
+    )
+    log_inst.warning("Explicit debug log opt-in entry")
+    assert (opt_in_log_dir / "app_runtime.log").is_file()
+
+    # Cleanly close rotating file handler before tmp_path teardown on Windows
+    for hdlr in list(log_inst.handlers):
+        log_inst.removeHandler(hdlr)
+        hdlr.close()

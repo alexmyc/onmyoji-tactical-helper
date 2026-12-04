@@ -1,15 +1,21 @@
 """Deterministic Ban/Pick Draft Finite-State Machine for Onmyoji Tactical Helper.
 
 Decouples pure drafting transition rules (Opening Ban hard-gate, 1..5 sequential pick locking,
-Post-5-Pick Extra Ban / '加禁' detection, rematch/settlement resets, and idle sleep timeouts)
-from Win32 screen capture and OCR, enabling 100% offline unit testing.
+Post-5-Pick Extra Ban / '加禁' detection, rarity/full-name pick upgrades, rematch/settlement
+resets, and idle sleep timeouts) from Win32 screen capture and OCR, enabling 100% offline
+unit testing.
 """
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
+from onmyoji_helper.domain.draft_matcher import (
+    DraftMatchHit,
+    ShikigamiDraftMatcher,
+    clean_ocr_text,
+)
 from onmyoji_helper.domain.models import DraftPhase, DraftSnapshot
 
 logger = logging.getLogger("OnmyojiHelper")
@@ -31,6 +37,7 @@ class DraftStateMachine:
     POST_FIVE_PICK_LOBBY_GUARD_SEC: float = 45.0
     POST_FIVE_PICK_BAN_GUARD_SEC: float = 25.0
     POST_PICK_EXTRA_BAN_WINDOW_SEC: float = 25.0
+    PICK_UPGRADE_WINDOW_SEC: float = 3.5
 
     def __init__(self) -> None:
         """Initializes an empty draft state machine in `SLEEP` phase."""
@@ -40,12 +47,30 @@ class DraftStateMachine:
         self.extra_opp_ban: str | None = None
         self.opp_draft: list[str] = []
         self.my_draft: list[str] = []
+        self._opp_pick_meta: list[tuple[float, str]] = []
+        self._my_pick_meta: list[tuple[float, str]] = []
         self.has_triggered_five_picks: bool = False
         self.five_picks_locked_time: float = 0.0
         self.in_ban_waiting: bool = False
         self.logged_ban_enter: bool = False
         self.last_wakeup_time: float = time.time()
         self.last_draft_change_time: float = time.time()
+        self._cached_matcher_sig: tuple[int, str, str, int] | None = None
+        self._cached_matcher: ShikigamiDraftMatcher | None = None
+
+    def _get_matcher(
+        self,
+        sorted_full_to_short: Sequence[tuple[str, str]],
+        multi_char_shorts: Iterable[str] | None = None,
+    ) -> ShikigamiDraftMatcher:
+        multi_tuple = tuple(multi_char_shorts) if multi_char_shorts is not None else ()
+        first_k = sorted_full_to_short[0][0] if sorted_full_to_short else ""
+        last_k = sorted_full_to_short[-1][0] if sorted_full_to_short else ""
+        sig = (len(sorted_full_to_short), first_k, last_k, len(multi_tuple))
+        if self._cached_matcher is None or self._cached_matcher_sig != sig:
+            self._cached_matcher = ShikigamiDraftMatcher(sorted_full_to_short, multi_tuple)
+            self._cached_matcher_sig = sig
+        return self._cached_matcher
 
     def reset(self, target_phase: DraftPhase = DraftPhase.SLEEP) -> None:
         """Clears all remembered Ban/Pick state and resets phase."""
@@ -55,9 +80,11 @@ class DraftStateMachine:
         self.extra_opp_ban = None
         self.opp_draft.clear()
         self.my_draft.clear()
+        self._opp_pick_meta.clear()
+        self._my_pick_meta.clear()
         self.has_triggered_five_picks = False
         self.five_picks_locked_time = 0.0
-        self.in_ban_waiting = (target_phase == DraftPhase.BAN_WAITING)
+        self.in_ban_waiting = target_phase == DraftPhase.BAN_WAITING
         self.logged_ban_enter = False
         now = time.time()
         self.last_wakeup_time = now
@@ -89,6 +116,60 @@ class DraftStateMachine:
         """Returns True when actively scanning Ban or 1..5 picks."""
         return self.phase in (DraftPhase.BAN_WAITING, DraftPhase.ACTIVE_DRAFT)
 
+    def _try_upgrade_or_append_pick(
+        self,
+        hit: DraftMatchHit,
+        draft: list[str],
+        pick_meta: list[tuple[float, str]],
+        matcher: ShikigamiDraftMatcher,
+        my_ban: str,
+        now_ts: float,
+        max_len: int,
+    ) -> str:
+        """Upgrades a recently clipped pick in-place or appends a new unique pick.
+
+        Returns `"upgraded"`, `"appended"`, or `""` (ignored).
+        """
+        short_name = hit.short_name
+        if (
+            not short_name
+            or short_name == self.base_opp_ban
+            or short_name == self.extra_opp_ban
+            or short_name == self.remembered_opp_ban
+            or short_name == my_ban
+            or short_name in draft
+        ):
+            return ""
+
+        # Check recent picks for rarity-prefix ('閻' -> 'SP閻') or clipped-prefix ('酒吞童子' -> '鬼王酒吞童子') upgrade
+        new_key = clean_ocr_text(hit.matched_key)
+        for idx, existing_short in enumerate(draft):
+            locked_ts, old_key = pick_meta[idx] if idx < len(pick_meta) else (0.0, "")
+            age = now_ts - locked_ts
+            if age > self.PICK_UPGRADE_WINDOW_SEC:
+                continue
+
+            if matcher.is_same_rarity_variant(existing_short, short_name):
+                if len(short_name) > len(existing_short):
+                    draft[idx] = short_name
+                    pick_meta[idx] = (now_ts, new_key)
+                    return "upgraded"
+                return ""
+
+            if old_key and new_key:
+                if len(new_key) > len(old_key) and old_key in new_key:
+                    draft[idx] = short_name
+                    pick_meta[idx] = (now_ts, new_key)
+                    return "upgraded"
+                if len(old_key) > len(new_key) and new_key in old_key:
+                    return ""
+
+        if len(draft) < max_len:
+            draft.append(short_name)
+            pick_meta.append((now_ts, new_key))
+            return "appended"
+        return ""
+
     def step(
         self,
         ocr_opp: Sequence[Any],
@@ -97,11 +178,14 @@ class DraftStateMachine:
         my_ban: str,
         now: float | None = None,
         is_combat_active: bool = False,
+        multi_char_shorts: Iterable[str] | None = None,
     ) -> tuple[DraftSnapshot, bool]:
         """Advances the draft FSM given OCR token results from opponent and ally columns."""
         now_ts = time.time() if now is None else float(now)
         should_reset_battle = False
         just_completed_five = False
+
+        matcher = self._get_matcher(sorted_full_to_short, multi_char_shorts=multi_char_shorts)
 
         opp_texts = [str(res[1]) for res in ocr_opp] if ocr_opp else []
         my_texts = [str(res[1]) for res in ocr_my] if ocr_my else []
@@ -198,15 +282,17 @@ class DraftStateMachine:
             if "不能上" in full_text_opp:
                 return self._make_snapshot(False, should_reset_battle), True
 
+            # Match all opponent OCR spans via collision-safe multi-stage `ShikigamiDraftMatcher`
+            matched_opp_hits: list[DraftMatchHit] = []
+            for text in opp_texts:
+                hit = matcher.match_text(text, strip_ban_ui=True)
+                if hit is not None:
+                    matched_opp_hits.append(hit)
+
             # Count how many already-drafted opponent picks remain visible on the draft board
             visible_existing_picks = 0
             if self.opp_draft:
-                seen_existing: set[str] = set()
-                for text in opp_texts:
-                    for full_name, short_name in sorted_full_to_short:
-                        if full_name in text and short_name in self.opp_draft:
-                            seen_existing.add(short_name)
-                            break
+                seen_existing = {h.short_name for h in matched_opp_hits if h.short_name in self.opp_draft}
                 visible_existing_picks = len(seen_existing)
 
             in_post_pick_ban_phase = bool(
@@ -236,39 +322,31 @@ class DraftStateMachine:
                 self.last_wakeup_time = now_ts
                 should_reset_battle = True
 
-            # Pre-scan matched shikigami tokens in opponent ROI for single-card Ban reveal handling
-            matched_opp_tokens: list[tuple[str, str]] = []
-            for text in opp_texts:
-                for full_name, short_name in sorted_full_to_short:
-                    if full_name in text and short_name:
-                        matched_opp_tokens.append((text, short_name))
-                        break
-
             # A. Post-5-Pick Extra Ban ('加禁') detection: updates enemy Ban without wiping picks!
             if in_post_pick_ban_phase and has_ban_kw and self.extra_opp_ban is None:
-                extra_candidate: tuple[str, str] | None = None
-                # Priority 1: text box explicitly tagged with a Ban/加禁 keyword (e.g. '加禁荒骷髏', '禁用不知火')
-                for raw_txt, short_name in matched_opp_tokens:
+                extra_candidate: DraftMatchHit | None = None
+                # Priority 1: text box explicitly tagged with a Ban/加禁 keyword
+                for hit in matched_opp_hits:
                     if (
-                        any(bkw in raw_txt for bkw in BAN_KEYWORDS)
-                        and short_name != self.base_opp_ban
-                        and short_name != my_ban
+                        any(bkw in hit.raw_text for bkw in BAN_KEYWORDS)
+                        and hit.short_name != self.base_opp_ban
+                        and hit.short_name != my_ban
                     ):
-                        extra_candidate = (raw_txt, short_name)
+                        extra_candidate = hit
                         break
-                # Priority 2: newly revealed shikigami in Ban slot not belonging to the 5 existing opp_draft picks
+                # Priority 2: newly revealed shikigami in Ban slot not belonging to the 5 existing picks
                 if extra_candidate is None:
-                    for raw_txt, short_name in matched_opp_tokens:
+                    for hit in matched_opp_hits:
                         if (
-                            short_name not in self.opp_draft
-                            and short_name != self.base_opp_ban
-                            and short_name != my_ban
+                            hit.short_name not in self.opp_draft
+                            and hit.short_name != self.base_opp_ban
+                            and hit.short_name != my_ban
                         ):
-                            extra_candidate = (raw_txt, short_name)
+                            extra_candidate = hit
                             break
 
                 if extra_candidate is not None:
-                    raw_txt, extra_short = extra_candidate
+                    extra_short = extra_candidate.short_name
                     self.extra_opp_ban = extra_short
                     if self.base_opp_ban and self.base_opp_ban != extra_short:
                         self.remembered_opp_ban = f"{self.base_opp_ban}+{extra_short}"
@@ -276,64 +354,73 @@ class DraftStateMachine:
                         self.remembered_opp_ban = extra_short
                     logger.info(
                         f"🚫 [DraftFSM] 偵測到敵方 5 選後加禁: {extra_short} "
-                        f"(敵方禁用='{self.remembered_opp_ban}', OCR原文='{raw_txt}')"
+                        f"(敵方禁用='{self.remembered_opp_ban}', OCR原文='{extra_candidate.raw_text}', "
+                        f"匹配={extra_candidate.match_stage})"
                     )
 
             # B. Opening Ban & 1..5 sequential picks
-            unique_opp_shorts = list(dict.fromkeys(sn for _, sn in matched_opp_tokens))
+            unique_opp_shorts = list(dict.fromkeys(h.short_name for h in matched_opp_hits))
             can_lock_from_ban_waiting = (
                 self.in_ban_waiting and not self.opp_draft and len(unique_opp_shorts) == 1
             )
 
-            for text in opp_texts:
+            for hit in matched_opp_hits:
                 if not self.remembered_opp_ban:
                     if has_ban_kw or can_lock_from_ban_waiting:
-                        for full_name, short_name in sorted_full_to_short:
-                            if full_name in text and short_name:
-                                self.remembered_opp_ban = short_name
-                                self.base_opp_ban = short_name
-                                self.in_ban_waiting = False
-                                self.phase = DraftPhase.ACTIVE_DRAFT
-                                self.last_draft_change_time = now_ts
-                                logger.info(f"🚫 偵測到敵方 Ban 位: {short_name} (OCR原文='{text}')")
-                                if short_name in self.opp_draft:
-                                    self.opp_draft.remove(short_name)
-                                break
+                        self.remembered_opp_ban = hit.short_name
+                        self.base_opp_ban = hit.short_name
+                        self.in_ban_waiting = False
+                        self.phase = DraftPhase.ACTIVE_DRAFT
+                        self.last_draft_change_time = now_ts
+                        logger.info(
+                            f"🚫 偵測到敵方 Ban 位: {hit.short_name} "
+                            f"(OCR原文='{hit.raw_text}', 匹配={hit.match_stage})"
+                        )
+                        if hit.short_name in self.opp_draft:
+                            idx = self.opp_draft.index(hit.short_name)
+                            self.opp_draft.pop(idx)
+                            if idx < len(self._opp_pick_meta):
+                                self._opp_pick_meta.pop(idx)
 
-                if self.remembered_opp_ban and len(self.opp_draft) < 5:
-                    for full_name, short_name in sorted_full_to_short:
-                        if full_name in text and short_name:
-                            if not any(bkw in full_text_opp for bkw in ("禁", "禁選", "禁选", "禁用", "加禁")):
-                                if (
-                                    short_name != self.base_opp_ban
-                                    and short_name != self.extra_opp_ban
-                                    and short_name != self.remembered_opp_ban
-                                    and short_name != my_ban
-                                    and short_name not in self.opp_draft
-                                ):
-                                    self.opp_draft.append(short_name)
-                                    self.last_draft_change_time = now_ts
-                                    logger.info(
-                                        f"⚔️ 敵方上陣 ({len(self.opp_draft)}/5): {self.opp_draft}"
-                                    )
-                            break
+                if self.remembered_opp_ban and len(self.opp_draft) <= 5:
+                    if not any(bkw in full_text_opp for bkw in ("禁", "禁選", "禁选", "禁用", "加禁")):
+                        outcome = self._try_upgrade_or_append_pick(
+                            hit=hit,
+                            draft=self.opp_draft,
+                            pick_meta=self._opp_pick_meta,
+                            matcher=matcher,
+                            my_ban=my_ban,
+                            now_ts=now_ts,
+                            max_len=5,
+                        )
+                        if outcome:
+                            self.last_draft_change_time = now_ts
+                            logger.info(
+                                f"⚔️ 敵方上陣 ({len(self.opp_draft)}/5): {self.opp_draft} "
+                                f"[{outcome}:{hit.match_stage}]"
+                            )
 
         # Parse ally picks bounded by revealed opponent pick count
-        if self.remembered_opp_ban and len(self.my_draft) < len(self.opp_draft):
+        if self.remembered_opp_ban and len(self.my_draft) <= len(self.opp_draft):
             for text in my_texts:
-                for full_name, short_name in sorted_full_to_short:
-                    if full_name in text and short_name:
-                        if (
-                            short_name != self.base_opp_ban
-                            and short_name != self.extra_opp_ban
-                            and short_name != self.remembered_opp_ban
-                            and short_name != my_ban
-                            and short_name not in self.my_draft
-                        ):
-                            self.my_draft.append(short_name)
-                            self.last_draft_change_time = now_ts
-                            logger.info(f"⛨ 我方上陣 ({len(self.my_draft)}/5): {self.my_draft}")
-                        break
+                hit = matcher.match_text(text, strip_ban_ui=True)
+                if hit is None:
+                    continue
+                outcome = self._try_upgrade_or_append_pick(
+                    hit=hit,
+                    draft=self.my_draft,
+                    pick_meta=self._my_pick_meta,
+                    matcher=matcher,
+                    my_ban=my_ban,
+                    now_ts=now_ts,
+                    max_len=min(5, len(self.opp_draft)),
+                )
+                if outcome:
+                    self.last_draft_change_time = now_ts
+                    logger.info(
+                        f"⛨ 我方上陣 ({len(self.my_draft)}/5): {self.my_draft} "
+                        f"[{outcome}:{hit.match_stage}]"
+                    )
 
         if len(self.opp_draft) == 5:
             self.phase = DraftPhase.IN_BATTLE

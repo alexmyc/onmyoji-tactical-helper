@@ -1,6 +1,6 @@
-# Onmyoji Tactical Helper — Real-Time Computer Vision & Edge-AI Desktop Automation System
+# Onmyoji Tactical Helper — Real-Time Computer Vision & Edge-AI Desktop Architecture Showcase
 
-*Combining custom YOLOv8n 2D-affine spatial tracking, RapidOCR, rule-based dependency-aware XMind decision trees, and local quantized Gemma-4 LLM inference within a production-oriented 7-layer modular desktop architecture.*
+*A software-engineering architecture research prototype combining custom `YOLOv8n` anti-drift 2D-affine spatial tracking, high-recall `RapidOCR`, rule-based dependency-aware XMind decision trees, and local quantized Gemma-4 LLM inference with deterministic RAM reclamation inside a unidirectional 7-layer modular desktop system.*
 
 [![CI](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml)
 [![Release v1.0.0](https://img.shields.io/badge/Release-v1.0.0%20Gold%20Master-2EA043?logo=github)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0)
@@ -9,27 +9,28 @@
 [![YOLOv8n](https://img.shields.io/badge/Vision-YOLOv8n%20%2B%202D%20Affine-00B4D8)](docs/model_artifacts/)
 [![Gemma-4 GGUF](https://img.shields.io/badge/Edge%20LLM-Gemma--4%20GGUF-FF6F00)](https://github.com/abetlen/llama-cpp-python)
 [![RapidOCR](https://img.shields.io/badge/OCR-RapidOCR%20DirectML-2ECC71)](https://github.com/RapidAI/RapidOCR)
-[![Tests & Coverage](https://img.shields.io/badge/Tests-44%2F44%20Passing%20(82.0%25%20Core%20Cov)-brightgreen)](pyproject.toml)
+[![Tests & Coverage](https://img.shields.io/badge/Tests-51%2F51%20Passing%20(82.3%25%20Core%20Cov)-brightgreen)](pyproject.toml)
 [![ISO Standards](https://img.shields.io/badge/Standards-ISO%2FIEC%2025010%20%C2%B7%2027001%20%C2%B7%2029119-0A66C2)](docs/ARCHITECTURE.md#7-engineering-standards-alignment--multi-tier-test-governance)
 
 ---
 
 ## Overview
 
-**Onmyoji Tactical Helper** solves a demanding systems-engineering problem: running **real-time multimodal computer vision, hybrid symbolic + edge-LLM decision-making, and mixed-DPI desktop HUD compositing** alongside a live 60 FPS DirectX tactical RPG (*Onmyoji*) on consumer hardware—with **zero cloud API latency, zero foreground frame drops, and graceful zero-VRAM fallback** on integrated-graphics laptops.
+**Onmyoji Tactical Helper** is an independent **software engineering architecture research and real-time edge-AI portfolio showcase**. It tackles a demanding desktop systems-engineering problem: orchestrating **multimodal computer vision, hybrid symbolic + local quantized LLM reasoning, deterministic memory lifecycle management, and mixed-DPI transparent HUD compositing** alongside a live 60 FPS DirectX tactical RPG (*Onmyoji*) on consumer hardware—with **zero cloud API latency, zero foreground frame drops, automatic post-match RAM reclamation, and graceful zero-VRAM fallback** on integrated-graphics systems.
 
 | Engineering Dimension | Production Implementation & Verifiable Metric |
 | :--- | :--- |
-| **Clean Architecture** | Unidirectional **7-layer modular Python 3.12 package** (`33` modules, Cython 3.3 `.pyd` native compilation) |
-| **5v5 Vision & Tracking** | Custom `YOLOv8n` (**`99.5%` peak `mAP@50`**) + 2D partial-affine tracking + **Actionable Turn-UI baseline calibration** |
-| **End-to-End Latency** | **`3.19 ms` P50** (`6.70 ms` P99) single-frame `1280×720` CV + Rule + HUD + `125%` DWM DPI pipeline |
-| **Verification & Governance** | **`44/44` offline unit, E2E & noisy synthetic CV tests** (**`82.0%` core coverage**, `ISO/IEC 25010 · 27001 · 29119` aligned) |
+| **Clean Architecture** | Unidirectional **7-layer modular Python 3.12 package** (`34` layered modules, `42` Mypy-verified files, optional Cython `3.3` `.pyd` native compilation) |
+| **5v5 Vision & Tracking** | Custom `YOLOv8n` (**`99.5%` peak `mAP@50`**) + RANSAC 2D partial-affine + exact `O(5·K)` DP assignment + symmetric camp drift self-healing (`0.243 ms` P50) |
+| **End-to-End Latency** | **`2.57 ms` P50** (`3.01 ms` P99) single-frame `1280×720` CV + Rule + HUD + `125%` DWM DPI pipeline |
+| **Edge-LLM Memory Lifecycle** | Deterministic post-match **`Llama.close()` + CUDA purge + Win32 working-set trim** reclaiming **`~2.75 GB`** private RAM immediately on match settlement |
+| **Verification & Governance** | **`51/51` offline unit, E2E & noisy synthetic CV tests** (**`82.3%` core coverage**, `ISO/IEC 25010 · 27001 · 29119` aligned, zero-log frozen executable audit) |
 
-> **Recruiter 10-Second Evaluation — Zero-Install Windows Portable Demo (`v1.0.0`):**
-> 1. **Windows 10/11 (Fastest — Zero Setup)**: Download [**`OnmyojiHelper_HR_Demo_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_HR_Demo_Win64.zip) from [GitHub Releases (`v1.0.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0), unzip, and double-click **`OnmyojiHelper.exe`**—no Python, game client, GPU, `.env`, or UAC elevation required.
+> **10-Second Interactive Technical Evaluation — Zero-Install Windows Portable Sandbox (`v1.0.0`):**
+> 1. **Windows 10/11 (Fastest — Zero Setup)**: Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) from [GitHub Releases (`v1.0.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0), unzip, and double-click **`OnmyojiHelper.exe`**—no Python, game client, GPU, `.env`, disk log output, or UAC elevation required.
 > 2. **Cross-Platform Source Sandbox (Windows & Linux)**: Run `pip install numpy opencv-python && python run_app.py --demo`.
 >
-> Both options launch **three synchronized GUI windows** (*Interactive Match Sandbox*, *Live Draft & Mode View*, and *AI Tactical Advisor*) powered by the real production engines and built-in bilingual dataset (`27` aliases, `13` unit profiles, `2` playbooks). Step through Ban/Pick counter-chains, dead-branch pivots, mirror-match alerts, or toggle **Green / Yellow / Red** modes directly to inspect live engine telemetry.
+> Both options launch **three synchronized GUI windows** (*Offline Evaluation Sandbox*, *Live Draft & Mode View*, and *AI Tactical Advisor*) powered by the real production engines and built-in bilingual dataset (`27` aliases, `13` unit profiles, `2` playbooks). Step through Ban/Pick counter-chains, dead-branch pivots, mirror-match alerts, or toggle **Green / Yellow / Red** modes directly to inspect live engine telemetry.
 
 ---
 
@@ -41,34 +42,37 @@
 
 ### 2. Full Spatial HUD Telemetry — 5v5 Unit Tracking & Skill Bar Geometry (`125% DWM DPI`)
 ![Live 5v5 Spatial Tracking and HUD Overlay](docs/image/main_demo.png)
-*Live 5v5 PvP spatial tracking on a `1920×1200 @ 125% DWM DPI` display: custom `YOLOv8n` + 2D partial-affine tracking locks ally slots (`[Slot 1..4]` cyan rings), enemy slots (`[Slot 2..5]` red rings), and the primary target crosshair (`Priority Target Lock`), paired with circumferential Sobel-verified `Skill Bar` button states (`S1..S4`), post-draft `MainWindow` (top-right), and floating `AI Tactical Advisor` (bottom-right).*
+*Live 5v5 PvP spatial tracking on a `1920×1200 @ 125% DWM DPI` display: custom `YOLOv8n` + 2D partial-affine tracking locks ally slots (`[Slot 1..4]` cyan rings), enemy slots (`[Slot 2..5]` red rings), and the primary target crosshair (`Priority Target Lock`), paired with radial-bezel-verified `Skill Bar` button states (`S1..S4`), post-draft `MainWindow` (top-right), and floating `AI Tactical Advisor` (bottom-right).*
 
 ---
 
 ## Key Engineering Highlights
 
-- **Multimodal Edge-AI Perception & Reasoning**
-  - **Ban/Pick Drafting Phase**: Pairs adaptive-resolution dual-column `RapidOCR` (`400px` `INTER_LINEAR` upscale on shrunk `< 380px` ROIs, `1:1` native pixels at `720p–833p`, `440px` `INTER_AREA` downscale on `1080p+` ROIs + `10px` DBNet border padding) with **two-tier + 2-frame temporal consistency filtering** (`>= 0.42` immediate pass; `0.28..0.42` repository-injected single-character unit tokens require `2` consecutive frames to eliminate single-frame background hallucinations) and a deterministic `DraftStateMachine` enforcing Opening Ban + `25s` Post-5-Pick Extra-Ban tracking ahead of a **rule-based, dependency-aware XMind Counter Engine**.
-  - **5v5 Combat Phase**: Prevents opening cutscene and pre-emptive realm camera skew via **Actionable Skill-Bar Turn-UI Calibration** (`is_my_turn == True` triggers clean `StateParser.reset_baseline()`, with an enemy-first `3.5s` provisional mode that forces a mandatory `reset_baseline()` recalibration on the first ally turn plus 5-enemy zero-drift self-healing), fused with **custom-trained `YOLOv8n`** detection, `cv2.estimateAffinePartial2D` camera-shake compensation, `0.115w` outer-slot perspective tolerance, symmetric **3.5s ultimate-VFX occlusion EMA memory**, circumferential Sobel-verified `HoughCircles` turn/skill geometry, and locked 5-pick avatar template matching (`CONF_THRESHOLD = 0.15`).
-  - **Hardware-Tiered Local LLM**: Profiles CUDA VRAM and host RAM at runtime to offload **Gemma-4 (`Q4_K_M` GGUF)** onto NVIDIA GPUs or fall back transparently to a zero-latency, zero-VRAM symbolic rule engine.
+- **High-Recall Draft OCR & Pure-Domain Semantic Matching**
+  - **Localized Dark-Zone Rescue & High-Recall `RapidOCR`** (`vision/draft_ocr_scanner.py`): Configures `RapidOCR` with tuned DBNet recall (`det_thresh=0.14`, `det_unclip_ratio=2.0`, `use_cls=False`), adaptive ROI scaling (`400px` `INTER_LINEAR` upscale on `< 380px` shrunk ROIs, `1:1` native pixels at `720p–833p`, `440px` `INTER_AREA` downscale on `1080p+`), 4-zone dark-frame enhancement (percentile stretch + LAB-CLAHE + adaptive Gamma + gentle unsharp), widened ally column (`0.05..0.26`), `12 px` dark seam separation, vertical multi-box name merging, `8×4` local-grid motion-diff gating, and a `3.0s` sliding-window two-tier confidence vote (`>= 0.42` immediate; `0.28..0.42` verified across `2` scans).
+  - **Pure-Domain Matcher & In-Place Prefix Upgrades** (`domain/draft_matcher.py`, `decision/draft_fsm.py`): Normalizes Traditional/Simplified variants, prevents single-character substring collisions via exact-match and rarity-prefix precedence (`SP`/`SSR`), applies bounded edit-distance-1 OCR rescue, and upgrades clipped or missing-rarity picks in-place within a `3.5s` settle window ahead of the **dependency-aware XMind Counter Engine**.
 
-- **OS-Level Symbiosis & Low-Overhead Scheduling**
-  - Lowers its own Windows scheduling class to `BELOW_NORMAL_PRIORITY_CLASS` and caps OpenMP, MKL, OpenBLAS, OpenCV, and PyTorch worker pools (`1–2` threads) to prevent CPU contention against the foreground rendering thread.
-  - Applies localized `120×80` `INTER_AREA` Gaussian mean + `99.5`th-percentile peak motion-diff gating to skip redundant OCR passes on static frames while catching localized card flips, paired with phase-adaptive polling (`0.20s` active turn / `0.35s` enemy turn / `4.5s` in-battle idle) and deterministic `finally`-block GDI handle cleanup.
+- **Anti-Drift 5v5 Spatial Tracking & Geometry-Guided 3/4-Skill Detection**
+  - **Turn-UI Calibration & Symmetric Drift Self-Healing** (`vision/spatial_tracker.py`, `app/battle_coordinator.py`): Prevents opening cutscene and pre-emptive realm camera skew via **Actionable Skill-Bar Turn-UI Calibration** (`is_my_turn == True` triggers clean `StateParser.reset_baseline()`, with an enemy-first `3.5s` provisional mode forcing mandatory recalibration on our first turn). Fuses custom `YOLOv8n` detection with symmetric 5-unit formation refresh for both enemy and ally camps, dead-slot exclusion, rigid camera-pan pre-alignment for `< 5` surviving units, sanity-bounded RANSAC `cv2.estimateAffinePartial2D`, exact `O(5·K)` order-preserving DP assignment, velocity-adaptive EMA (`3.5s` ultimate-VFX occlusion bridge), and automatic partial-camp drift self-recovery.
+  - **High-Recall Turn & Dual-Path 4th-Skill Geometry** (`vision/turn_detector.py`): Preserves full-bar CLAHE + `HoughCircles` + 16-pt Sobel ring turn confirmation (with compact-window resolution-adaptive `param2` and single-button occlusion resilience), while resolving 3- vs. 4-skill layouts via dual-path `slot_1` verification: (1) direct reuse of horizontally aligned full-bar circles checked against 32-pt radial-aligned Sobel gradients, and (2) vectorized right-anchored pitch-extrapolated radial bezel probing (handling dim icons and `16:10` aspect-shifted bars), paired with 2-frame dynamic `3 ↔ 4` mode switching and circular-mask HSV + lit-gold-bezel monochrome active-skill rescue.
+
+- **Deterministic Edge-LLM Memory Lifecycle & OS-Level Symbiosis**
+  - **Match-End GGUF RAM & VRAM Reclamation** (`decision/llm_engine.py`, `infra/model_lifecycle.py`): Profiles CUDA VRAM and host RAM at runtime to run **Gemma-4 (`Q4_K_M` GGUF)** on NVIDIA GPUs or fall back transparently to zero-VRAM symbolic rules. On every match-end path (natural `8s` battle settlement, OCR victory/defeat/lobby reset, manual reset, Green Mode return, or shutdown), `ModelLifecycleManager` enforces a monotonic `_lifecycle_epoch` race guard and executes explicit **`Llama.close()` (`_stack.close()`)**, double `gc.collect()`, `torch.cuda.empty_cache()` + `ipc_collect()`, and Win32 `SetProcessWorkingSetSize(-1, -1)`—immediately reclaiming **`~2.75 GB`** of private commit RAM while reloading cleanly upon the next 5-pick match entry.
+  - **Low-Overhead Host Scheduling & Frozen Zero-Log Policy** (`infra/logger_setup.py`): Drops process scheduling priority to `BELOW_NORMAL_PRIORITY_CLASS`, caps OpenMP/MKL/OpenBLAS/OpenCV/PyTorch threads (`1–2`), cleans up GDI handles deterministically in `finally` blocks, and disables disk log creation completely on frozen `.exe` builds (`sys.frozen == True`, `NullHandler` fallback, zero `logs/` folder or `*.log` writes unless `ONMYOJI_ENABLE_FILE_LOG=1` is explicitly set).
 
 - **Mixed-DPI Coordinate Projection & Human-in-the-Loop Override Controls**
-  - Shares a single physical coordinate projection (`project_cropped_to_physical_client`) across the click-through HUD (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) and UI dispatch layer—maintaining 1:1 pixel alignment across `100% / 125% / 150% / 200%` DWM DPI scaling, `16:10` letterboxes, and negative-coordinate multi-monitor desktops.
-  - Implements **deterministic fail-safe guardrails**: smoothstep cursor interpolation with UI hover stabilization (`35–50 ms` `MOUSEEVENTF_MOVE` hover pulse + pre-click cursor re-anchoring), skill-first 2-step dispatch (`[skill button] -> 0.20–0.28s -> [target unit]`) with a `1.0–1.5s` post-decision settle buffer, `1.2–1.8s` unfinished-turn retry loop capped by a **`MAX_TURN_RETRIES = 5` circuit breaker** (auto-downgrading to Yellow Mode if the client freezes), automatic `S1` fallback on orb shortage, UIPI privilege-mismatch inspection, and **`< 50 ms` `F12` / `ESC` human-in-the-loop emergency downgrade controls**.
+  - Shares a unified physical coordinate projection (`project_cropped_to_physical_client`) across the click-through HUD (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) and UI dispatch layer—maintaining 1:1 alignment across `100% / 125% / 150% / 200%` DWM DPI scaling, `16:10` letterboxes, and negative-coordinate multi-monitor desktops.
+  - Implements deterministic safety guardrails: smoothstep cursor interpolation with hover stabilization (`35–50 ms` `MOUSEEVENTF_MOVE` pulse + pre-click re-anchoring), skill-first 2-step dispatch (`[skill] -> 0.20–0.28s -> [target]`) with `1.0–1.5s` settle buffering, `1.2–1.8s` unfinished-turn retry loop capped by a **`MAX_TURN_RETRIES = 5` circuit breaker**, automatic `S1` fallback on orb shortage, UIPI privilege inspection, and **`< 50 ms` `F12` / `ESC` emergency downgrade** to passive Yellow Mode.
 
-- **Dual-Track Data Isolation & Credential-Free Default Packaging**
-  - **Public Sandbox vs. Private Cloud Sync**: Public Sandbox Mode (`--demo` or default when `.env` is absent) bundles **27 curated sample aliases, 13 shikigami combat profiles, and 2 sample playbooks** (`public_demo_data.py`) for instant zero-config evaluation; configuring an untracked local `.env` dynamically syncs the full **1,128-entry alias dictionary and 251 shikigami tag profiles** from external Google Sheets.
-  - **Native Binary Compilation (4 Standalone Release Profiles)**: `build_release.py` and `build_release.bat` provide a pure-ASCII 4-edition packager (`personal`, `hr-demo`, `friend-full`, `friend-lite`) compiling all **33 layered package modules** into native Windows `.pyd` C-extensions via **Cython 3.3 + MSVC** (`/O2 /DNDEBUG`, `/DEBUG:NONE`), explicitly bundling `.pyd`-hidden native libraries (`pywin32` / `pywintypes312.dll`, ONNX/CUDA runtimes per profile) and executing a live post-build **`OnmyojiHelper.exe --smoke-check`** verification gate before generating `OnmyojiHelper_HR_Demo_Win64.zip`.
+- **Dual-Track Data Isolation & Four Standalone Packaging Profiles**
+  - **Public Sandbox vs. Optional Private Cloud Sync**: Default zero-config startup (or `--demo`) bundles **27 bilingual sample aliases, 13 shikigami profiles, and 2 playbooks** (`public_demo_data.py`); configuring an untracked local `.env` syncs external Google Sheets tables (`1,128` aliases, `251` unit profiles) with vectorized NumPy XOR local caching.
+  - **4-Profile Release Builder** (`build_release.py` & `build_release.bat`): Pure-ASCII builder supporting three **Cython 3.3 + MSVC** native `.pyd` profiles (`hardened-full`, `hardened-lite`, `eval-sandbox`) plus an unencrypted standard Python freeze (`standard-full`), verified by automated root-cleanliness, `pywin32` binary, credential-isolation, live **`OnmyojiHelper.exe --smoke-check`**, and **zero-log** audits.
 
 ---
 
 ## System Architecture
 
-The codebase enforces a unidirectional **7-layer modular architecture** (`app / ui` -> `decision / vision / automation` -> `domain / infra`), decoupling core decision trees, state machines, and spatial trackers from Win32 and Tkinter APIs for deterministic offline testing.
+The codebase enforces a unidirectional **7-layer modular architecture** (`app / ui` -> `decision / vision / automation` -> `domain / infra`), decoupling pure matching logic, symbolic decision trees, finite-state machines, and spatial trackers from Win32 and Tkinter APIs for deterministic headless testing.
 
 ```mermaid
 flowchart TB
@@ -76,33 +80,34 @@ flowchart TB
         Game["Target Application Window (DWM Surface + GA_ROOT Handle)"]
     end
 
-    subgraph Infra["infra/ — OS, Capture, Dual-Track Sync & VRAM Lifecycle"]
+    subgraph Infra["infra/ — OS, Capture, Dual-Track Sync & RAM/VRAM Lifecycle"]
         Env["EnvLoader\n(.env Private Track vs. Zero-Config Sandbox)"]
         Cap["CaptureEngine\n(GDI BitBlt + Dynamic Border Crop)"]
         Sync["SheetsSyncStore\n(Vectorized NumPy XOR Cache / Sandbox Fallback)"]
-        Models["ModelLifecycleManager\n(YOLOv8n + Gemma-4 VRAM Guard)"]
+        Models["ModelLifecycleManager\n(Epoch-Guarded YOLOv8n + Gemma-4 Close & Trim)"]
+        Log["LoggerSetup\n(Frozen .exe Zero-Log Policy / Dev Rotating Log)"]
         Win32["Win32Input · Win32Window · Win32Privilege"]
     end
 
     subgraph Vision["vision/ — Multimodal Perception"]
-        OCR["DraftOcrScanner\n(Dual-Column Stitch + 2-Frame Temporal Gate)"]
-        Tracker["StateParser\n(YOLOv8n + 2D Partial Affine + Symmetric EMA)"]
-        TurnDet["TurnDetector\n(CLAHE + HoughCircles + Sobel Ring + HSV)"]
+        OCR["DraftOcrScanner\n(4-Zone Dark Rescue + 8x4 Grid Diff + 3s Vote)"]
+        Tracker["StateParser\n(RANSAC 2D Partial Affine + O(5*K) DP + EMA)"]
+        TurnDet["TurnDetector\n(CLAHE Hough + Pitch-Extrapolated 32-pt Radial Slot 1)"]
         ActBar["ActionBarDetector\n(Contrast-Gated Avatar Matching)"]
     end
 
     subgraph Decision["decision/ & domain/ — Symbolic & Neural Reasoning"]
-        Repo["ShikigamiRepository\n(Sandbox: 27 Aliases · Private .env: 1,128 / 251 Tags)"]
-        FSM["DraftStateMachine\n(Strict Ban Hard-Gate + 1..5 Picks)"]
-        Tree["XMind DraftEngine\n(Ordered Backbone + Mirror Detection)"]
+        Repo["ShikigamiRepository & DraftMatcher\n(Trad/Simp Canon · Edit-1 Rescue · LRU Cache)"]
+        FSM["DraftStateMachine\n(Strict Ban Gate · 3.5s Prefix Upgrade · 1..5 Picks)"]
+        Tree["XMind DraftEngine\n(Ordered Backbone + Viability Decay + Mirror Alert)"]
         Select["TargetSelector & BattleContextBuilder"]
-        LLM["TacticalEngine\n(Gemma-4 GPU / 0-VRAM Rule Tier)"]
+        LLM["TacticalEngine\n(Gemma-4 GPU + Llama.close() / 0-VRAM Rule Tier)"]
     end
 
     subgraph AutoUI["automation/ & ui/ — Non-Intrusive HUD & Override Guardrails"]
         Mapper["CoordinateMapper\n(DWM DPI + Letterbox Physical Projection)"]
-        Safety["SafetyGuard\n(50 ms F12/ESC Poll + 1.2-1.8s Retry Gate)"]
-        Exec["AutoBattleExecutor\n(Skill-First Dispatch + F12 / ESC (<50ms) Emergency Stop)"]
+        Safety["SafetyGuard\n(50 ms F12/ESC Poll + 5-Retry Circuit Breaker)"]
+        Exec["AutoBattleExecutor\n(Skill-First Dispatch + S1 Fallback)"]
         HUD["OnmyojiHelperUI · AITacticalUI · BattleOverlayUI · DemoSandbox"]
     end
 
@@ -113,6 +118,7 @@ flowchart TB
     Sync --> Repo & Tree
     Cap -->|5v5 Combat Frames| Tracker & TurnDet & ActBar
     Models --> Tracker & LLM
+    Log -.-> Models
     Repo --> Select
     Tracker & TurnDet & ActBar --> Select
     Select --> LLM --> HUD
@@ -121,7 +127,7 @@ flowchart TB
     Mapper --> HUD
 ```
 
-> Detailed mathematical formulations (XMind dead-branch viability decay, quadratic branch sharpening, 2D affine occlusion recovery, DWM mixed-DPI coordinate projection, and thread synchronization invariants) are provided in the [System Architecture Guide](docs/ARCHITECTURE.md).
+> Detailed mathematical formulations (XMind dead-branch viability decay, quadratic branch sharpening, RANSAC 2D partial-affine + exact `O(5·K)` DP tracking, dual-path radial bezel verification, DWM mixed-DPI projection, and epoch-guarded LLM release) are documented in the [System Architecture Guide](docs/ARCHITECTURE.md).
 
 ---
 
@@ -138,23 +144,24 @@ Full Ultralytics training configuration ([args.yaml](docs/model_artifacts/args.y
 
 | Perception / Reasoning Module | Verifiable Metric | Technical Design Note |
 | :--- | :---: | :--- |
-| **`YOLOv8n` 5v5 Unit Detector (`best.pt` / `last.pt`)** | **Peak Ep.98 `mAP@50`: `99.5%` (`mAP@50-95`: `60.1%`)** · **Final Ep.150 `mAP@50`: `94.4%` (`mAP@50-95`: `52.2%`)** | Validation split metrics in [results.csv](docs/model_artifacts/results.csv); tight-IoU variance from ornate skins/halos is smoothed downstream by EMA + affine slot anchors |
-| **Noisy 2D Affine + `3.5s` Occlusion Tracker (`StateParser`)** | **`100%` slot retention** (`< 10 px` mean error under `±4 px` jitter + dropouts) | `cv2.estimateAffinePartial2D` + EMA suppresses detection jitter by `> 35%` and bridges `< 3.5s` ultimate-VFX blackouts (`tests/test_vision_synthetic_regression.py`) |
-| **Turn & Skill-Bar Verifier (`TurnDetector`)** | **16-pt Sobel ring (`>= 7/16` hits) + HSV gate** | Rejects full-screen flashbang washouts (`0` false triggers in synthetic regression) while resolving 3- vs. 4-skill button layouts |
-| **Draft `RapidOCR` Temporal Whitelist Gate** | **`>= 0.42` immediate · `0.28..0.42` 2-frame streak** | Adaptive `400–440px` ROI scaling + `2`-frame verification filters 1-frame background flickers while confirming single-char picks, Opening Bans & Post-5-Pick Extra Bans |
+| **`YOLOv8n` 5v5 Unit Detector (`best.pt` / `last.pt`)** | **Peak Ep.98 `mAP@50`: `99.5%` (`mAP@50-95`: `60.1%`)** · **Final Ep.150 `mAP@50`: `94.4%` (`mAP@50-95`: `52.2%`)** | Validation split metrics in [results.csv](docs/model_artifacts/results.csv); tight-IoU variance from ornate skins/halos is smoothed downstream by velocity-adaptive EMA + RANSAC affine anchors |
+| **Anti-Drift 2D Affine + DP Tracker (`StateParser`)** | **`100%` slot retention** (`< 10 px` mean error under `±4 px` jitter + dropouts + KOs) | Symmetric enemy/ally baseline refresh + exact `O(5·K)` DP assignment + rigid pre-alignment + partial-camp drift self-healing (`tests/test_spatial_tracker.py`, `tests/test_vision_synthetic_regression.py`) |
+| **Turn & Dual-Path 3/4-Skill Verifier (`TurnDetector`)** | **68/68 (`100%`) multi-res real-frame audit (`0` FPs)** | Restored full-bar CLAHE Hough + 16-pt Sobel ring + pitch-extrapolated 32-pt radial bezel `slot_1` probe + dynamic `3 ↔ 4` switching + lit-gold-bezel monochrome rescue |
+| **High-Recall Draft `RapidOCR` + `DraftMatcher`** | **`det_thresh=0.14` · 4-zone dark rescue · `3.0s` vote** | Trad/Simp canonicalization, single-char collision guard, edit-distance-1 rescue, `3.5s` in-place clipped-prefix pick upgrades, and `25s` Post-5-Pick Extra-Ban tracking |
+| **Local Gemma-4 GGUF RAM Lifecycle (`ModelLifecycleManager`)** | **`~2.75 GB` RAM reclaimed on match end** (`3.74 GB -> 0.99 GB` private commit) | Verified across repeated live load/unload/reload cycles with `gemma-4-E2B-it-Q4_K_M.gguf` (`2.89 GB`), `Llama.close()`, double GC, CUDA cache purge, and Win32 working-set trim |
 
 ### 2. Reproducible Offline Microbenchmarks & End-to-End Pipeline Latency (`P50 / P95 / P99`)
 Measured offline on Python `3.12.1` (`Windows x64`) via [scripts/run_benchmarks.py](scripts/run_benchmarks.py) — reproduce locally anytime with `python scripts/run_benchmarks.py` (raw output in [docs/BENCHMARKS.json](docs/BENCHMARKS.json)):
 
 | Pipeline Stage (`scripts/run_benchmarks.py`) | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) |
 | :--- | :---: | :---: | :---: | :---: |
-| **`xmind_counter_tree_scoring`** (viability decay + mirror check) | **`0.078`** | **`0.105`** | **`0.142`** | `0.082` |
-| **`shikigami_repo_lru_lookup`** (`@lru_cache` tag query) | **`0.001`** | **`0.001`** | **`0.001`** | `0.001` |
-| **`noisy_2d_affine_spatial_tracker`** (`±4 px` noise + affine + EMA) | **`0.310`** | **`0.420`** | **`0.711`** | `0.336` |
-| **`mixed_dpi_coordinate_projection`** (`125% DPI` + `16:10` letterbox) | **`0.003`** | **`0.005`** | **`0.006`** | `0.004` |
-| **`draft_roi_motion_diff_gate`** (`120×80` `INTER_AREA` Gaussian absdiff gate) | **`0.504`** | **`0.579`** | **`1.574`** | `0.537` |
-| **`turn_detector_sobel_hsv_full_pass`** (`1280×720` Hough + Sobel + HSV) | **`2.563`** | **`4.790`** | **`6.021`** | `2.844` |
-| **`e2e_synthetic_frame_to_hud`** (`1280×720` Frame -> CV + Rule + HUD + `125%` DPI) | **`3.193`** | **`5.526`** | **`6.700`** | `3.464` |
+| **`xmind_counter_tree_scoring`** (viability decay + mirror check) | **`0.067`** | **`0.069`** | **`0.072`** | `0.067` |
+| **`shikigami_repo_lru_lookup`** (`@lru_cache` tag query) | **`< 0.001`** | **`< 0.001`** | **`< 0.001`** | `< 0.001` |
+| **`noisy_2d_affine_spatial_tracker`** (RANSAC affine + `O(5·K)` DP + EMA) | **`0.243`** | **`0.270`** | **`0.292`** | `0.244` |
+| **`mixed_dpi_coordinate_projection`** (`125% DPI` + `16:10` letterbox) | **`0.003`** | **`0.003`** | **`0.004`** | `0.003` |
+| **`draft_roi_motion_diff_gate`** (`120×80` `INTER_AREA` Gaussian absdiff gate) | **`0.436`** | **`0.447`** | **`0.462`** | `0.437` |
+| **`turn_detector_sobel_hsv_full_pass`** (`1280×720` Hough + radial bezel + HSV) | **`2.246`** | **`2.622`** | **`2.868`** | `2.291` |
+| **`e2e_synthetic_frame_to_hud`** (`1280×720` Frame -> CV + Rule + HUD + `125%` DPI) | **`2.571`** | **`2.844`** | **`3.012`** | `2.596` |
 
 *Live runtime reference (RTX 3080 Laptop GPU, `1920×1200 @ 125% DPI`): GDI `BitBlt` + border crop `~1.8 ms`, `YOLOv8n` forward pass `~8 ms` (CUDA `640px`) / `~28 ms` (CPU `480px`), `SafetyGuard` hotkey poll `50 ms`, idle background CPU `< 1.5%`.*
 
@@ -164,8 +171,8 @@ Measured offline on Python `3.12.1` (`Windows x64`) via [scripts/run_benchmarks.
 
 Click the status indicator dot in the top-left corner of the main window to cycle modes:
 
-- 🟢 **Green Mode (Draft Decision Support)** — Runs Ban/Pick OCR, XMind counter recommendations, and opponent predictions with **0 MB GPU VRAM** footprint.
-- 🟡 **Yellow Mode (Passive Visual HUD + Tactical Advisor — Primary Showcase)** — Loads `YOLOv8n` and Gemma-4 (or 0-VRAM rules) on 5v5 battle entry, rendering click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) target lock rings, skill availability boxes, and live tactical advice with **zero input injection**.
+- 🟢 **Green Mode (Draft Decision Support)** — Runs high-recall Ban/Pick OCR, XMind counter recommendations, and opponent predictions with **0 MB GPU VRAM** and **0 MB LLM RAM** footprint.
+- 🟡 **Yellow Mode (Passive Visual HUD + Tactical Advisor — Primary Showcase)** — Lazily loads `YOLOv8n` and Gemma-4 (or 0-VRAM rules) on 5v5 battle entry, rendering click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) target lock rings, skill availability boxes, and live tactical advice with **zero input injection**, and releases local LLM/YOLO memory automatically upon match settlement.
 - 🔴 **Red Mode (Closed-Loop UI Automation Research)** — Studies closed-loop coordinate projection and skill-first 2-step UI dispatch (`[skill button] -> 0.20–0.28s -> [target unit]`) with `1.0–1.5s` camera-settle buffering, `1.2–1.8s` unfinished-turn retries (`MAX_TURN_RETRIES = 5` circuit-breaker downgrade), and `S1` orb-shortage fallback. Pressing **`F12`** or **`ESC`** yields control back to passive Yellow Mode in `< 50 ms`.
 
 ---
@@ -175,22 +182,22 @@ Click the status indicator dot in the top-left corner of the main window to cycl
 This repository aligns its design, credential boundaries, and automated verification pipeline with international software engineering standards:
 
 - **ISO/IEC 25010 (Software Product Quality)**:
-  - *Functional Suitability*: Strict unidirectional **7-layer dependency graph** decoupling pure domain models, symbolic counter-trees, and finite-state machines from Win32 GDI/SendInput and Tkinter GUI layers.
-  - *Performance Efficiency*: Deterministic sub-`4 ms` E2E perception-to-HUD latency (`P50 = 3.193 ms`), `120×80` `INTER_AREA` motion-diff OCR gating, `BELOW_NORMAL_PRIORITY_CLASS`, and `1–2` thread OpenMP/BLAS caps.
-  - *Reliability*: Actionable `is_my_turn` skill-bar baseline calibration, `< 50 ms` `F12`/`ESC` hardware-polled emergency brake, `MAX_TURN_RETRIES = 5` per-turn circuit breaker, `S1` orb-shortage downgrade, and zero-VRAM deterministic rule fallback.
-  - *Maintainability & Portability*: `Ruff` + `Mypy` static verification across all 41 source files, zero import-time side effects, and cross-platform Windows/Linux `--demo` interactive sandbox.
-- **ISO/IEC 27001 & OWASP (Credential & Privilege Governance)**: Documented in [SECURITY.md](SECURITY.md) — enforces untracked `.env` secret isolation, credential-free default `.exe` packaging (`build_release.py`), conditional least-privilege Windows UAC elevation, and `%LOCALAPPDATA%` vectorized XOR cache obfuscation.
-- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-engineering-standards-alignment--multi-tier-test-governance) — spans deterministic symbolic unit tests, noisy synthetic CV regression (`±4 px` jitter + `3.0s` occlusion + flashbang rejection), lifecycle/circuit-breaker integration, cross-platform `--demo` GUI smoke tests, and dependency-free headless CI gates.
+  - *Functional Suitability*: Strict unidirectional **7-layer dependency graph** decoupling pure domain matchers, symbolic counter-trees, and finite-state machines from Win32 GDI/SendInput and Tkinter GUI layers.
+  - *Performance Efficiency & Resource Utilization*: Deterministic sub-`3 ms` E2E perception-to-HUD latency (`P50 = 2.571 ms`), `8×4` grid motion-diff OCR gating, `BELOW_NORMAL_PRIORITY_CLASS`, `1–2` thread OpenMP/BLAS caps, and automatic match-end GGUF RAM/VRAM reclamation.
+  - *Reliability*: Actionable `is_my_turn` skill-bar baseline calibration, symmetric camp drift self-healing, `< 50 ms` `F12`/`ESC` emergency brake, `MAX_TURN_RETRIES = 5` circuit breaker, `S1` orb-shortage downgrade, and zero-VRAM rule fallback.
+  - *Maintainability & Portability*: `Ruff` + `Mypy` static verification across all **42 source files**, zero import-time side effects, and cross-platform Windows/Linux `--demo` interactive sandbox.
+- **ISO/IEC 27001 & OWASP (Credential & Privilege Governance)**: Documented in [SECURITY.md](SECURITY.md) — enforces untracked `.env` secret isolation, credential-free default `.exe` packaging (`eval-sandbox`), zero-log frozen executable runtime policy, conditional least-privilege Windows UAC elevation, and `%LOCALAPPDATA%` vectorized XOR cache obfuscation.
+- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-engineering-standards-alignment--multi-tier-test-governance) — spans deterministic domain/symbolic unit tests, noisy synthetic CV regression (`±4 px` jitter, KOs, `3.0s` occlusion, flashbangs, busy `slot_1` backgrounds, `16:10` shifted 4-skill bars), match-end LLM release + epoch-guard integration, frozen zero-log verification, cross-platform `--demo` GUI smoke tests, and headless CI gates.
 
 ---
 
-## Recruiter Quickstart & Build Guide
+## Technical Evaluation Quickstart & Build Guide
 
-### 1. Option A (Fastest — Zero-Install Windows 64-bit Portable Release)
-Designed for Hiring Managers and technical reviewers on Windows 10/11 who want instant interactive evaluation with **zero Python setup, zero game client, zero model weights, zero `.env`, and zero UAC prompt**:
-1. Download [**`OnmyojiHelper_HR_Demo_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_HR_Demo_Win64.zip) directly from [GitHub Releases (`v1.0.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0).
+### 1. Option A (Fastest — Zero-Install Windows 64-bit Portable Evaluation Sandbox)
+Designed for engineering reviewers and technical evaluators on Windows 10/11 who want instant interactive inspection with **zero Python setup, zero game client, zero model weights, zero `.env`, zero disk log output, and zero UAC prompt**:
+1. Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) directly from [GitHub Releases (`v1.0.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0).
 2. Extract the archive and double-click **`OnmyojiHelper.exe`**.
-3. The executable detects `data/demo_default.flag` and immediately opens the **Main Draft & Mode Window**, **AI Tactical Advisor**, and **Interactive Match Sandbox** side-by-side (`Offline Demo` dataset: `27` bilingual aliases, `13` combat profiles, `2` playbooks). Step through all 4 PvP scenarios, switch playbooks, or click **Green / Yellow / Red** modes on either window to inspect real-time engine decisions.
+3. The executable detects `data/demo_default.flag` and immediately opens the **Main Draft & Mode Window**, **AI Tactical Advisor**, and **Offline Evaluation Sandbox** side-by-side (`Offline Demo` dataset: `27` bilingual aliases, `13` combat profiles, `2` playbooks). Step through all 4 PvP scenarios, switch playbooks, or click **Green / Yellow / Red** modes on either window to inspect real-time engine decisions.
 
 ### 2. Option B (Cross-Platform Source Sandbox — Windows & Linux)
 Run directly from source on Windows or Linux with no game window, GPU, external weights, or `.env`:
@@ -204,8 +211,8 @@ pip install -r requirements.txt
 python run_app.py --demo
 ```
 
-### 3. Run QA Gate (`44/44` Tests, Coverage Transparency, Mypy, Ruff & Benchmarks)
-Install QA/development tools from `requirements-dev.txt` and run all **44** offline tests:
+### 3. Run QA Gate (`51/51` Tests, Coverage Transparency, Mypy, Ruff & Benchmarks)
+Install QA/development tools from `requirements-dev.txt` and run all **51** offline tests:
 ```powershell
 pip install -r requirements-dev.txt
 pytest -v --cov=onmyoji_helper --cov-report=term-missing --cov-fail-under=70
@@ -213,35 +220,35 @@ mypy src
 ruff check src tests scripts run_app.py build_release.py
 python scripts/run_benchmarks.py
 ```
-- **Coverage Scope Transparency**: Headless CI enforces **`>= 70%`** coverage across the decoupled core decision, vision, domain, automation, and sync-parser layers (currently **`82.0%`** across `2,233` statements). Full-repository line coverage—when counting interactive Tkinter GUI windows, Win32 GDI/SendInput syscalls, and CUDA/GGUF model loaders—stands at **`61.2%`**.
+- **Coverage Scope Transparency**: Headless CI enforces **`>= 70%`** coverage across the decoupled core decision, vision, domain, automation, and sync-parser layers (currently **`82.3%`** across `3,025` statements). Full-repository line coverage—when counting interactive Tkinter GUI windows, Win32 GDI/SendInput syscalls, and CUDA/GGUF model loaders—stands at **`65.3%`** (`5,901` statements).
 
 ### 4. Live HUD Execution & Optional Private Cloud Sync (`.env`)
 - **Public Sandbox Mode (Default)**: Launching `python run_app.py` without `.env` loads the built-in sample dataset (`public_demo_data.py`: `27` aliases, `13` tags, `2` playbooks).
-- **Private Cloud Mode**: Copy `.env.example` to `.env` (git-ignored) and configure your Google Sheets IDs (`1,128` aliases / `251` unit tags) and license CSV URL. Launching `start.bat` or `python run_app.py` requests Windows UAC elevation (for inspecting elevated DirectX windows under Windows UIPI) and syncs your live tables.
+- **Private Cloud Mode**: Copy `.env.example` to `.env` (git-ignored) and configure your Google Sheets IDs (`1,128` aliases / `251` unit tags) and license CSV URL. Launching `python run_app.py` requests Windows UAC elevation (for inspecting elevated DirectX windows under Windows UIPI) and syncs your live tables.
 
-### 5. Multi-Edition Native Binary Compilation — 4 Standalone Profiles (`build_release.bat` / `build_release.py`)
-`build_release.py` compiles all `33` package modules into native Cython `3.3` `.pyd` binaries across four isolated distribution profiles:
+### 5. Multi-Profile Standalone Packaging (`build_release.bat` / `build_release.py`)
+`build_release.py` and `build_release.bat` provide a pure-ASCII, 4-profile standalone packager supporting **Cython 3.3 + MSVC** native `.pyd` compilation (`34` layered package modules) alongside a standard unencrypted Python freeze:
 
-| Profile (`--profile`) | Output Artifact | Credentials & Privilege Policy | Bundled AI / Runtime Tier |
+| Profile (`--profile`) | Output Artifact | Compilation & Privilege Policy | Bundled AI / Runtime Tier |
 | :--- | :--- | :--- | :--- |
-| **`personal`** (`[1]`) | `dist/OnmyojiHelper_Personal/` | Local `.env` + UAC Admin | `YOLOv8n` (`best.pt`) + `RapidOCR` + Local `.gguf` |
-| **`hr-demo`** (`[2]`) | `dist/OnmyojiHelper_HR_Demo/` + **`OnmyojiHelper_HR_Demo_Win64.zip`** | **Zero `.env`** (`.env.example` only) · **No UAC** · `demo_default.flag` | Lightweight Offline Demo (`pywin32` + OpenCV + Symbolic Engine) |
-| **`friend-full`** (`[3]`) | `dist/OnmyojiHelper_Friend_Full/` | Hardware Whitelist `.env` + `WARNING` log + UAC Admin | `YOLOv8n` + `RapidOCR` + Bundled `data/models/*.gguf` (CUDA) |
-| **`friend-lite`** (`[4]`) | `dist/OnmyojiHelper_Friend_Lite/` | Hardware Whitelist `.env` + `WARNING` log + UAC Admin | `YOLOv8n` + `RapidOCR` + `FORCE_LITE_ENGINE=1` (0-VRAM Rule Tier) |
+| **`hardened-full`** (`[1]`) | `dist/OnmyojiHelper_Hardened_Full/` | Cython `.pyd` + Whitelist `.env` + `WARNING` log + UAC Admin | `YOLOv8n` (`best.pt`) + `RapidOCR` + Bundled `data/models/*.gguf` (CUDA) |
+| **`hardened-lite`** (`[2]`) | `dist/OnmyojiHelper_Hardened_Lite/` | Cython `.pyd` + Whitelist `.env` + `WARNING` log + UAC Admin | `YOLOv8n` (`best.pt`) + `RapidOCR` + `FORCE_LITE_ENGINE=1` (0-VRAM Rule Tier) |
+| **`eval-sandbox`** (`[3]`) | `dist/OnmyojiHelper_Evaluation_Sandbox/` + **`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`** | Cython `.pyd` + **Zero `.env`** (`.env.example` only) · **No UAC** · `demo_default.flag` | Lightweight Offline Evaluation Sandbox (`pywin32` + OpenCV + Symbolic Engine) |
+| **`standard-full`** (`[4]`) | `dist/OnmyojiHelper_Standard_Full/` | Standard Python freeze (**no Cython**) + Local `.env` + UAC Admin | `YOLOv8n` (`best.pt`) + `RapidOCR` + Bundled `data/models/*.gguf` (if present) |
 
 ```powershell
 pip install -r requirements.txt -r requirements-dev.txt
 
-# Interactive 4-option pure-ASCII builder menu:
+# Interactive 4-profile pure-ASCII builder menu:
 build_release.bat
 
 # Or build a specific profile non-interactively:
-python build_release.py --profile hr-demo --workers 2
-python build_release.py --profile personal --workers 2
-python build_release.py --profile friend-full --workers 2
-python build_release.py --profile friend-lite --workers 2
+python build_release.py --profile hardened-full --workers 2
+python build_release.py --profile hardened-lite --workers 2
+python build_release.py --profile eval-sandbox --workers 2
+python build_release.py --profile standard-full
 ```
-Every build executes an automated 6-step post-build audit verifying clean root layout (`['OnmyojiHelper.exe', 'data']`), `33/33` compiled `.pyd` binaries, **zero `.py` source residue**, bundled `win32gui.pyd` / `pywintypes*.dll` integrity, strict credential-free isolation on `hr-demo`, and a live **`OnmyojiHelper.exe --smoke-check`** zero-crash startup check before `.zip` creation.
+Every build executes an automated post-build audit verifying clean root layout (`['OnmyojiHelper.exe', 'data']`), profile-matched PE UAC manifest, `34/34` compiled `.pyd` binaries with **zero `.py` source residue** on hardened profiles, bundled `win32gui*.pyd` / `pywintypes*.dll` integrity, strict credential-free isolation on `eval-sandbox`, a live **`OnmyojiHelper.exe --smoke-check`** zero-crash startup check, and **zero `logs/` folder or `*.log` file creation** prior to `.zip` generation.
 
 ---
 
@@ -256,25 +263,25 @@ onmyoji-tactical-helper/
 ├── requirements-dev.txt               # QA, test coverage, typing & native packaging tools
 ├── pyproject.toml                     # PEP 621 metadata (v1.0.0) + Ruff, Mypy & Coverage config
 ├── docs/
-│   ├── ARCHITECTURE.md                # System Architecture Guide (math models, CV & concurrency)
+│   ├── ARCHITECTURE.md                # System Architecture Guide (math models, CV, LLM lifecycle)
 │   ├── BENCHMARKS.json                # Reproducible P50 / P95 / P99 micro + E2E latency metrics
 │   ├── model_artifacts/               # Verifiable YOLOv8n args.yaml, results.csv, PR/F1 & matrices
 │   └── image/                         # Live 125% DPI Yellow & Red Mode HUD screenshots
 ├── scripts/
 │   └── run_benchmarks.py              # Reproducible micro + single-frame E2E benchmark harness
 ├── run_app.py                         # Pre-import DPI & conditional UAC bootstrapper
-├── build_release.bat                  # Pure-ASCII interactive 4-edition release builder menu
-├── build_release.py                   # Multi-profile Cython 3.3 .pyd compiler & PyInstaller packager
+├── build_release.bat                  # Pure-ASCII interactive 4-profile release builder menu
+├── build_release.py                   # Multi-profile Cython 3.3 .pyd & PyInstaller packager
 ├── src/
 │   └── onmyoji_helper/
-│       ├── domain/                    # Pure models, Public Sandbox data & ShikigamiRepository
+│       ├── domain/                    # Pure models, DraftMatcher, Public Sandbox & Repository
 │       ├── decision/                  # DraftStateMachine, XMind DraftEngine, TargetSelector, LLM
-│       ├── vision/                    # StateParser (2D affine), TurnDetector, ActionBar, OCR
+│       ├── vision/                    # StateParser (RANSAC+DP), TurnDetector, ActionBar, OCR
 │       ├── automation/                # CoordinateMapper, SafetyGuard & AutoBattleExecutor
-│       ├── infra/                     # EnvLoader, Win32 APIs, BitBlt, XOR cache sync & VRAM guard
+│       ├── infra/                     # EnvLoader, Win32 APIs, BitBlt, Zero-Log, XOR Sync & RAM/VRAM Guard
 │       ├── ui/                        # MainWindow, AITacticalUI, BattleOverlayUI & DemoSandbox
 │       └── app/                       # Runtime bootstrap, ModeController & BattleCoordinator
-├── tests/                             # Offline unit, E2E & noisy synthetic CV suite (44 tests)
+├── tests/                             # Offline unit, E2E & noisy synthetic CV suite (51 tests)
 └── .github/workflows/ci.yml           # GitHub Actions CI (Ruff + Mypy + Pytest >=70% Core Coverage)
 ```
 
@@ -282,7 +289,7 @@ onmyoji-tactical-helper/
 
 ## Disclaimer
 
-This repository is published strictly **for educational and technical research purposes only**, focusing on edge-AI multimodal inference, real-time computer vision tracking under visual occlusion, mixed-DPI Win32 window compositing, and human-in-the-loop desktop UI engineering. It is an independent research prototype and is neither affiliated with nor endorsed by NetEase Games. Users are solely responsible for complying with the terms of service of any third-party software when experimenting with desktop automation features.
+This repository is engineered and published strictly **for software engineering research, architecture demonstration, and educational purposes only**, focusing on edge-AI multimodal inference, real-time computer vision tracking under visual occlusion, deterministic local LLM memory management, mixed-DPI Win32 window compositing, and human-in-the-loop desktop UI engineering. It is an independent technical research prototype and is neither affiliated with nor endorsed by NetEase Games. Users are solely responsible for complying with the terms of service of any third-party software when experimenting with desktop automation capabilities.
 
 ---
 

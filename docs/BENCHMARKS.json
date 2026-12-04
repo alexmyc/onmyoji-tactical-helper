@@ -10,52 +10,52 @@
   "benchmarks": {
     "xmind_counter_tree_scoring": {
       "iterations": 2000,
-      "p50_ms": 0.078,
-      "p95_ms": 0.1051,
-      "p99_ms": 0.1423,
-      "mean_ms": 0.0821
+      "p50_ms": 0.0672,
+      "p95_ms": 0.0693,
+      "p99_ms": 0.0722,
+      "mean_ms": 0.0669
     },
     "shikigami_repo_lru_lookup": {
       "iterations": 5000,
-      "p50_ms": 0.0005,
-      "p95_ms": 0.0006,
-      "p99_ms": 0.0007,
-      "mean_ms": 0.0005
+      "p50_ms": 0.0003,
+      "p95_ms": 0.0004,
+      "p99_ms": 0.0004,
+      "mean_ms": 0.0003
     },
     "noisy_2d_affine_spatial_tracker": {
       "iterations": 1000,
-      "p50_ms": 0.3096,
-      "p95_ms": 0.4197,
-      "p99_ms": 0.7107,
-      "mean_ms": 0.3355
+      "p50_ms": 0.2435,
+      "p95_ms": 0.27,
+      "p99_ms": 0.2919,
+      "mean_ms": 0.2441
     },
     "mixed_dpi_coordinate_projection": {
       "iterations": 5000,
-      "p50_ms": 0.0031,
-      "p95_ms": 0.0052,
-      "p99_ms": 0.0061,
-      "mean_ms": 0.0037
+      "p50_ms": 0.0029,
+      "p95_ms": 0.003,
+      "p99_ms": 0.0035,
+      "mean_ms": 0.0028
     },
     "draft_roi_motion_diff_gate": {
       "iterations": 2000,
-      "p50_ms": 0.5044,
-      "p95_ms": 0.5793,
-      "p99_ms": 1.5744,
-      "mean_ms": 0.5367
+      "p50_ms": 0.436,
+      "p95_ms": 0.4466,
+      "p99_ms": 0.4617,
+      "mean_ms": 0.4369
     },
     "turn_detector_sobel_hsv_full_pass": {
       "iterations": 500,
-      "p50_ms": 2.5635,
-      "p95_ms": 4.7899,
-      "p99_ms": 6.0215,
-      "mean_ms": 2.844
+      "p50_ms": 2.2461,
+      "p95_ms": 2.6221,
+      "p99_ms": 2.8683,
+      "mean_ms": 2.2914
     },
     "e2e_synthetic_frame_to_hud": {
       "iterations": 500,
-      "p50_ms": 3.1929,
-      "p95_ms": 5.5257,
-      "p99_ms": 6.6998,
-      "mean_ms": 3.4643
+      "p50_ms": 2.5709,
+      "p95_ms": 2.8436,
+      "p99_ms": 3.0122,
+      "mean_ms": 2.5963
     }
   }
 }

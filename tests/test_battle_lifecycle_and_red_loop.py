@@ -521,12 +521,32 @@ def test_enemy_first_provisional_entry_forces_hard_recalibration_on_first_my_tur
     assert abs(mgr.parser.baseline_opp["Slot 5"][0] - (w * 0.25)) <= 2.0
     assert abs(mgr.parser.smooth_pos_opp["Slot 5"][0] - (w * 0.25)) <= 2.0
 
-    # 3. Verify `is_my_turn` 5-enemy zero-drift self-check heals any injected smooth_pos_opp drift
+    # 3. Verify `is_my_turn` 5-enemy & 5-ally zero-drift self-checks + partial (<5) camp auto-recovery
     for s_key in mgr.parser.smooth_pos_opp:
         ox, oy = mgr.parser.smooth_pos_opp[s_key]
         mgr.parser.smooth_pos_opp[s_key] = (ox + 90.0, oy)
     assert mgr._recalibrate_opp_if_drifted_on_my_turn(canonical_opp, w) is True
     assert mgr.parser.is_opp_baseline_set is False
+
+    for s_key in mgr.parser.smooth_pos_my:
+        mx, my = mgr.parser.smooth_pos_my[s_key]
+        mgr.parser.smooth_pos_my[s_key] = (mx - 85.0, my)
+    assert mgr._recalibrate_my_if_drifted_on_my_turn(canonical_my, w, h) is True
+    assert mgr.parser.is_my_baseline_set is False
+
+    # Simulate partial (<5) camp unmatched YOLO detections -> auto single-camp re-lock on turn return
+    mgr.parser.last_parse_stats = {
+        "opp_boxes": 3,
+        "opp_matched": 2,
+        "opp_unmatched": 1,
+        "opp_mean_residual_px": 18.0,
+        "my_boxes": 3,
+        "my_matched": 0,
+        "my_unmatched": 3,
+        "my_mean_residual_px": 0.0,
+    }
+    reset_opp, reset_my = mgr._self_heal_partial_camp_drift(w, is_my_turn=True, turn_just_returned=True)
+    assert reset_opp is True and reset_my is True
 
     mgr.reset_for_next_match()
 
@@ -617,3 +637,95 @@ def test_red_mode_max_turn_retries_circuit_breaker_downgrades_to_yellow(
     assert "重試達上限" in ui_stub.lbl_status.text
 
     mgr.reset_for_next_match()
+
+
+def test_match_end_paths_release_local_llm_and_reload_cleanly_for_next_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies local GGUF LLM (`Llama.close()`) & YOLO are deterministically freed across all
+    match-end paths (`reset_to_blank`, `reset_for_next_match`, Yellow/Red -> Green), protected
+    by lifecycle epochs, never eagerly loaded in pre-draft idle, and cleanly reloaded next match.
+    """
+    from onmyoji_helper.decision.llm_engine import TacticalEngine
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    mgr = AITacticalManager(repository=repo)
+    assert not hasattr(mgr, "save_diagnostic_snapshot")
+
+    warmup_calls: list[int] = []
+    monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: warmup_calls.append(1))
+    monkeypatch.setattr(mgr.models, "purge_cuda_cache", lambda: None)
+
+    class _FakeLlama:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeYolo:
+        def __init__(self) -> None:
+            self.model = object()
+
+    def _attach_loaded_models(tag: str) -> _FakeLlama:
+        fake_llm = _FakeLlama(tag)
+        eng = TacticalEngine(force_rule_only=True)
+        eng.llm = fake_llm
+        mgr.models.tactical_engine = eng
+        mgr.models.yolo_model = _FakeYolo()
+        mgr.models._warmup_started = True
+        mgr.models._lifecycle_epoch += 1
+        return fake_llm
+
+    ctrl = ModeController(mgr)
+    ui_stub = _MainUIStub()
+    ctrl.set_ui_app(ui_stub)
+
+    # 1. Pre-draft Yellow/Red switch must NOT eagerly warm up/load GGUF LLM while idle in lobby
+    assert ctrl.set_mode("yellow") is True
+    while ctrl.is_busy:
+        time.sleep(0.01)
+    assert warmup_calls == []
+
+    # 2. Natural match end (`reset_to_blank`) MUST close Llama, clear models, reset warmup, and clear draft
+    ctrl.saved_draft_data = (ui_stub.root, ["葛", "帝", "骷", "閻", "連"], ["玲", "SP桃", "葛", "酒吞", "季"], 1234)  # type: ignore[assignment]
+    llm_m1 = _attach_loaded_models("match_1")
+    mgr.reset_to_blank(None)
+    assert llm_m1.closed is True
+    assert mgr.models.tactical_engine is None
+    assert mgr.models.yolo_model is None
+    assert mgr.models._warmup_started is False
+    assert ctrl.saved_draft_data is None
+
+    # 3. OCR Victory/Defeat or manual reset (`reset_for_next_match`) MUST also close Llama & clear models
+    llm_m2 = _attach_loaded_models("match_2")
+    mgr.reset_for_next_match()
+    assert llm_m2.closed is True
+    assert mgr.models.tactical_engine is None
+    assert mgr.models.yolo_model is None
+    assert mgr.models._warmup_started is False
+
+    # 4. Switching Yellow -> Green MUST invoke `close_ui_sync(unload_models=True)` and free Llama
+    llm_m3 = _attach_loaded_models("match_3")
+    assert ctrl.set_mode("green") is True
+    while ctrl.is_busy:
+        time.sleep(0.01)
+    assert llm_m3.closed is True
+    assert mgr.models.tactical_engine is None
+    assert mgr.models.yolo_model is None
+
+    # 5. Epoch guard: stale unload from Match 3 MUST NOT unload Match 4's freshly loaded LLM
+    stale_epoch = mgr.models.get_epoch()
+    llm_m4 = _attach_loaded_models("match_4")
+    assert mgr.models.unload_all(expected_epoch=stale_epoch) is False
+    assert llm_m4.closed is False
+    assert mgr.models.has_active_gpu_llm() is True
+
+    # Matching current epoch cleanly unloads Match 4
+    assert mgr.models.unload_llm(expected_epoch=mgr.models.get_epoch()) is True
+    assert llm_m4.closed is True
+    assert mgr.models.tactical_engine is None
+    assert mgr.models.unload_all(expected_epoch=mgr.models.get_epoch()) is True
+    assert mgr.models.yolo_model is None

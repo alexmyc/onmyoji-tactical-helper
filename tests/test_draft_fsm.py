@@ -162,3 +162,54 @@ def test_opening_ban_icon_only_reveal_and_post_five_pick_extra_ban() -> None:
     assert "封" not in recs and "骷" not in recs and "禪" not in recs
     assert "封" not in preds and "骷" not in preds
     assert status != ""
+
+
+def test_draft_matcher_anti_collision_fuzzy_rescue_and_pick_upgrade() -> None:
+    """Verifies Bilibili-spider-ported matcher rules: single-char guard, punctuation/variant cleanup,
+    bounded 1-char fuzzy rescue, and 3.5s clipped-name / rarity-variant pick upgrade."""
+    extended_dict = [
+        ("鬼王酒吞童子", "吞"),
+        ("大夜摩天閻魔", "SP閻"),
+        ("神墮八岐大蛇", "SP蛇"),
+        ("妖刀姬·緋夜獵刃", "UR刀"),
+        ("百羽鳳凰火", "百羽"),
+        ("流光追月神", "追月"),
+        ("酒吞童子", "酒吞"),
+        ("封陽君", "封"),
+        ("不知火", "離"),
+        ("閻魔", "閻"),
+        ("季", "季"),
+        ("陽", "封"),
+        ("游", "瀧"),
+        ("魔", "閻"),
+    ]
+    fsm = DraftStateMachine()
+
+    # 1. Single-char dict keys ('陽', '游', '魔') MUST NOT falsely trigger on UI noise or sentences!
+    fsm.step(_tok("禁選式神16封陽君"), [], extended_dict, my_ban="禪", now=10.0)
+    assert fsm.remembered_opp_ban == "封"
+
+    snap_noise, _ = fsm.step(_tok("遊戲準備", "陰陽師大名士"), [], extended_dict, my_ban="禪", now=11.0)
+    assert snap_noise.opp_draft == []
+
+    # 2. Punctuation-free / CJK-variant / bounded 1-char fuzzy rescue recovers stylized OCR misreads!
+    snap_fuzzy, _ = fsm.step(
+        _tok("妖刀姬緋夜獵刃", "百羽鳯凰火", "大夜摩天間魔", "流光追目神"),
+        _tok("不 知 火", "神墮八歧大蛇", "酒吞童子", "季"),
+        extended_dict,
+        my_ban="禪",
+        now=12.0,
+    )
+    assert snap_fuzzy.opp_draft == ["UR刀", "百羽", "SP閻", "追月"]
+    assert snap_fuzzy.my_draft == ["離", "SP蛇", "酒吞", "季"]
+
+    # 3. Clipped pick ('酒吞童子' -> '酒吞') upgraded in-place to '吞' when full '鬼王酒吞童子' arrives within 3.5s!
+    snap_upgrade, _ = fsm.step(
+        _tok("妖刀姬緋夜獵刃", "百羽鳯凰火", "大夜摩天間魔", "流光追目神"),
+        _tok("不 知 火", "神墮八歧大蛇", "鬼王酒吞童子", "季"),
+        extended_dict,
+        my_ban="禪",
+        now=13.2,
+    )
+    assert snap_upgrade.my_draft == ["離", "SP蛇", "吞", "季"]
+

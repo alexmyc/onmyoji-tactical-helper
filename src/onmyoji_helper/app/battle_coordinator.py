@@ -75,6 +75,9 @@ class AITacticalManager:
         self.has_calibrated_on_my_turn: bool = False
         self.is_provisional_baseline: bool = False
         self._frame_seq: int = 0
+        self._opp_drift_streak: int = 0
+        self._my_drift_streak: int = 0
+        self._last_my_turn_flag: bool = False
 
         self.is_ai_reasoning: bool = False
         self.latest_advice_text: str = ""
@@ -153,7 +156,9 @@ class AITacticalManager:
             self._decision_ready_ts = 0.0
             active_combat = self.is_active_session and self.battle_has_started
 
-        if target in (OperatingMode.YELLOW.value, OperatingMode.RED.value):
+        if target in (OperatingMode.YELLOW.value, OperatingMode.RED.value) and (
+            has_locked_draft or active_combat
+        ):
             self.models.warmup_in_background()
 
         if target == OperatingMode.RED.value:
@@ -202,8 +207,23 @@ class AITacticalManager:
         if self.mode_controller and hasattr(self.mode_controller, "emergency_downgrade_to_yellow"):
             self.mode_controller.emergency_downgrade_to_yellow(reason)
 
-    def close_ui_sync(self, unload_models: bool = False) -> None:
-        """Synchronously halts active battle threads, resets tracker baselines, and destroys floating UIs (preserving locked match templates)."""
+    def _wait_for_ai_reasoning_idle(self, timeout_sec: float = 2.0) -> None:
+        """Waits briefly for any in-flight asynchronous LLM call to settle before unloading."""
+        deadline = time.time() + max(0.0, timeout_sec)
+        while time.time() < deadline:
+            with self._state_lock:
+                if not self.is_ai_reasoning:
+                    return
+            time.sleep(0.05)
+
+    def _release_match_models(self, expected_epoch: int) -> None:
+        """Safely releases local LLM and YOLO memory after any in-flight reasoning settles."""
+        self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
+        self.models.unload_all(expected_epoch=expected_epoch)
+
+    def close_ui_sync(self, unload_models: bool = True) -> None:
+        """Synchronously halts active battle threads, resets tracker baselines, and releases models."""
+        unload_epoch = self.models.get_epoch()
         self.auto_battle_enabled = False
         self.auto_executor.stop_immediately()
         self.wake_loop()
@@ -225,14 +245,7 @@ class AITacticalManager:
             self.turn_detector.reset_cache()
 
         if unload_models:
-            retry = 0
-            while retry < 20:
-                with self._state_lock:
-                    if not self.is_ai_reasoning:
-                        break
-                time.sleep(0.1)
-                retry += 1
-            self.models.unload_all()
+            self._release_match_models(expected_epoch=unload_epoch)
         else:
             self.models.purge_cuda_cache()
 
@@ -247,9 +260,12 @@ class AITacticalManager:
             self.close_ui()
 
     def _reset_entry_gate_state(self) -> None:
-        """Clears turn-calibration and provisional baseline flags across session/mode resets."""
+        """Clears turn-calibration, provisional baseline, and partial-drift streak flags across resets."""
         self.has_calibrated_on_my_turn = False
         self.is_provisional_baseline = False
+        self._opp_drift_streak = 0
+        self._my_drift_streak = 0
+        self._last_my_turn_flag = False
 
     @staticmethod
     def _extract_valid_combat_points(
@@ -262,7 +278,9 @@ class AITacticalManager:
             [
                 (float(b["cx"]), float(b["cy"]))
                 for b in boxes_data
-                if b.get("cls") == 0 and (screen_w * 0.02) <= float(b.get("cx", 0.0)) <= (screen_w * 0.98)
+                if b.get("cls") == 0
+                and (screen_w * 0.02) <= float(b.get("cx", 0.0)) <= (screen_w * 0.98)
+                and (screen_h * 0.12) <= float(b.get("cy", 0.0)) <= (screen_h * 0.68)
             ],
             key=lambda p: p[0],
         )
@@ -272,7 +290,7 @@ class AITacticalManager:
                 for b in boxes_data
                 if b.get("cls") == 1
                 and float(b.get("cy", 0.0)) > (screen_h * 0.40)
-                and float(b.get("cx", 0.0)) < (screen_w * 0.87)
+                and (screen_w * 0.02) <= float(b.get("cx", 0.0)) <= (screen_w * 0.91)
             ],
             key=lambda p: p[0],
         )
@@ -329,16 +347,112 @@ class AITacticalManager:
         )
         if should_refresh:
             with self.models.yolo_lock:
-                self.parser.baseline_opp.clear()
-                self.parser.smooth_pos_opp.clear()
-                self.parser.last_seen_opp.clear()
-                self.parser.is_opp_baseline_set = False
+                self.parser.reset_opp_camp()
+            self._opp_drift_streak = 0
             logger.info("🔄 [BattleLoop] 我方回合 5 敵基準自檢發現偏移，已自動刷新敵方標準基準。")
             return True
         return False
 
+    def _recalibrate_my_if_drifted_on_my_turn(
+        self,
+        raw_my: list[tuple[float, float]],
+        screen_w: int,
+        screen_h: int,
+    ) -> bool:
+        """Self-heals ally baseline on `is_my_turn` when all 5 distinct allies are visible and drifted."""
+        if screen_w <= 0 or screen_h <= 0 or len(raw_my) != 5:
+            return False
+        if not all((raw_my[i + 1][0] - raw_my[i][0]) >= (screen_w * 0.03) for i in range(4)):
+            return False
+        ys = [p[1] for p in raw_my]
+        if (max(ys) - min(ys)) > (screen_h * 0.32):
+            return False
+
+        drifts: list[float] = []
+        missing_slot = False
+        for idx, (slot_name, _) in enumerate(self.parser.MY_SLOT_ANCHORS):
+            tracked = self.parser.smooth_pos_my.get(slot_name) or self.parser.baseline_my.get(slot_name)
+            if tracked is None:
+                missing_slot = True
+                break
+            rx, ry = raw_my[idx]
+            drifts.append(float(np.hypot(rx - tracked[0], ry - tracked[1])))
+
+        should_refresh = missing_slot or (
+            bool(drifts)
+            and (
+                (sum(drifts) / float(len(drifts))) > (screen_w * self.MY_TURN_MEAN_DRIFT_RATIO)
+                or max(drifts) > (screen_w * self.MY_TURN_MAX_DRIFT_RATIO)
+            )
+        )
+        if should_refresh:
+            with self.models.yolo_lock:
+                self.parser.reset_my_camp()
+            self._my_drift_streak = 0
+            logger.info("🔄 [BattleLoop] 我方回合 5 友基準自檢發現偏移，已自動刷新我方標準基準。")
+            return True
+        return False
+
+    def _self_heal_partial_camp_drift(
+        self,
+        screen_w: int,
+        is_my_turn: bool,
+        turn_just_returned: bool,
+    ) -> tuple[bool, bool]:
+        """Auto-recovers drifted Enemy or Ally tracking even when `< 5` units remain alive after KOs.
+
+        Monitors `StateParser.last_parse_stats` for persistent unmatched live YOLO detections or
+        high matching residuals (`>= 2` consecutive frames, or `>= 1` on a fresh `is_my_turn`
+        camera-return edge) and resets ONLY the drifted camp so it re-locks cleanly on the current frame.
+        """
+        stats = self.parser.last_parse_stats
+        if not stats or screen_w <= 0:
+            return False, False
+
+        high_res_px = screen_w * self.MY_TURN_MAX_DRIFT_RATIO
+        req_streak = 1 if turn_just_returned else 2
+
+        opp_drifted_now = (
+            (int(stats.get("opp_boxes", 0)) >= 2 and int(stats.get("opp_matched", 0)) == 0)
+            or (is_my_turn and int(stats.get("opp_unmatched", 0)) >= 1 and int(stats.get("opp_boxes", 0)) >= 2)
+            or (is_my_turn and float(stats.get("opp_mean_residual_px", 0.0)) > high_res_px)
+        )
+        if opp_drifted_now:
+            self._opp_drift_streak += 1
+        else:
+            self._opp_drift_streak = 0
+
+        my_drifted_now = (
+            (int(stats.get("my_boxes", 0)) >= 2 and int(stats.get("my_matched", 0)) == 0)
+            or (is_my_turn and int(stats.get("my_unmatched", 0)) >= 1 and int(stats.get("my_boxes", 0)) >= 2)
+            or (is_my_turn and float(stats.get("my_mean_residual_px", 0.0)) > high_res_px)
+        )
+        if my_drifted_now:
+            self._my_drift_streak += 1
+        else:
+            self._my_drift_streak = 0
+
+        reset_opp = False
+        reset_my = False
+        if self._opp_drift_streak >= req_streak:
+            with self.models.yolo_lock:
+                self.parser.reset_opp_camp()
+            self._opp_drift_streak = 0
+            reset_opp = True
+            logger.info("🔄 [BattleLoop] 偵測到敵方減員追蹤殘留偏移/漏框，已自動執行敵方單側重定位。")
+
+        if self._my_drift_streak >= req_streak:
+            with self.models.yolo_lock:
+                self.parser.reset_my_camp()
+            self._my_drift_streak = 0
+            reset_my = True
+            logger.info("🔄 [BattleLoop] 偵測到我方減員追蹤殘留偏移/漏框，已自動執行我方單側重定位。")
+
+        return reset_opp, reset_my
+
     def reset_to_blank(self, root_window: tk.Tk | None) -> None:
-        """Resets battle session state and closes HUD & advice panels on match end."""
+        """Resets battle session state, closes HUD/advice panels, and releases LLM/YOLO RAM on match end."""
+        unload_epoch = self.models.get_epoch()
         self.stop_requested = True
         self.battle_has_started = False
         self.no_box_start_time = 0.0
@@ -362,11 +476,14 @@ class AITacticalManager:
             self.turn_detector.reset_cache()
 
         self.is_active_session = False
+        if self.mode_controller and hasattr(self.mode_controller, "clear_draft_data"):
+            self.mode_controller.clear_draft_data()
         self.presenter.destroy_all(root_window or self.root_window)
-        self.models.purge_cuda_cache()
+        self._release_match_models(expected_epoch=unload_epoch)
 
     def reset_for_next_match(self) -> None:
-        """Hides floating windows and clears templates/baselines cleanly for a fresh match."""
+        """Hides floating windows, clears templates/baselines, and releases LLM/YOLO RAM for a fresh match."""
+        unload_epoch = self.models.get_epoch()
         with self.session_lock, self._state_lock:
             self.stop_requested = True
             self.is_active_session = False
@@ -387,12 +504,14 @@ class AITacticalManager:
 
         if self.battle_thread and self.battle_thread.is_alive():
             if self.battle_thread != threading.current_thread():
-                self.battle_thread.join(timeout=1.0)
+                self.battle_thread.join(timeout=1.5)
 
         with self.models.yolo_lock:
             self.action_bar_detector.reset()
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
+
+        self._release_match_models(expected_epoch=unload_epoch)
 
     def _async_llm_reasoning(self, payload: dict[str, Any], turn_key: tuple[bool, str | None]) -> None:
         """Runs Gemma-4 / rule reasoning asynchronously and updates chosen skill + target slot."""
@@ -627,10 +746,25 @@ class AITacticalManager:
                     )
                 elif is_my_turn and self.has_calibrated_on_my_turn:
                     self._recalibrate_opp_if_drifted_on_my_turn(raw_opp_pts, screen_w)
+                    self._recalibrate_my_if_drifted_on_my_turn(raw_my_pts, screen_w, screen_h)
+
+                turn_just_returned = bool(is_my_turn and not self._last_my_turn_flag)
+                self._last_my_turn_flag = bool(is_my_turn)
 
                 my_status, opp_status = self.parser.parse_frame(
                     cur_my_draft, cur_opp_draft, boxes_data, screen_w, screen_height=screen_h
                 )
+
+                if self.has_calibrated_on_my_turn:
+                    reset_opp, reset_my = self._self_heal_partial_camp_drift(
+                        screen_w=screen_w,
+                        is_my_turn=is_my_turn,
+                        turn_just_returned=turn_just_returned,
+                    )
+                    if reset_opp or reset_my:
+                        my_status, opp_status = self.parser.parse_frame(
+                            cur_my_draft, cur_opp_draft, boxes_data, screen_w, screen_height=screen_h
+                        )
 
                 my_alive_count = sum(1 for info in my_status.values() if info.get("alive", False))
                 opp_alive_count = sum(1 for info in opp_status.values() if info.get("alive", False))
@@ -672,8 +806,10 @@ class AITacticalManager:
                             active_shiki = self.my_slot_map.get(active_slot, matched_name)
 
                 current_turn_key = (is_my_turn, active_slot)
+                turn_key_changed = False
                 with self._state_lock:
                     if current_turn_key != self.last_turn_key:
+                        turn_key_changed = True
                         self.last_turn_key = current_turn_key
                         self.latest_advice_text = ""
                         self.last_llm_time = 0.0
@@ -700,6 +836,11 @@ class AITacticalManager:
 
                     locked_llm_slot = self._llm_override_slot
                     locked_llm_skill = self._llm_override_skill
+
+                # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
+                if turn_key_changed and is_my_turn:
+                    self.turn_detector.invalidate_skill_mode()
+                    skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
 
                 payload = self.context_builder.build_payload(
                     my_status,
@@ -739,7 +880,9 @@ class AITacticalManager:
                             target_is_enemy = True
 
                 self.auto_executor.observe_turn_state(is_my_turn)
-                skill_mapping_snapshot = dict(self.turn_detector.get_skill_mapping(screen_color))
+                skill_mapping_snapshot = dict(
+                    self.turn_detector.get_skill_mapping(screen_color, frame_seq=seq)
+                )
 
                 if self.show_overlay:
                     self.presenter.schedule_overlay_frame(

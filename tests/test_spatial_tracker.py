@@ -106,3 +106,61 @@ def test_enemy_edge_slots_perspective_zoom_and_dynamic_missing_edge_backfill() -
     _, opp_zoomed = parser.parse_frame(MY_DRAFT, OPP_DRAFT, zoomed_four_boxes, w, h, now=6.0)
     assert opp_zoomed["Slot 5"]["alive"] is True and opp_zoomed["Slot 5"]["pos"] != (0, 0)
     assert opp_zoomed["Slot 4"]["alive"] is True and opp_zoomed["Slot 4"]["pos"] != (0, 0)
+
+
+def test_ally_perspective_refresh_dash_outlier_guard_and_partial_camp_rigid_pan() -> None:
+    """Verifies anti-drift tracking fixes:
+    1. Ally 5-unit baseline refreshes cleanly across wide -> zoomed camera transitions.
+    2. Mid-dash attack animations (vertical outlier) never corrupt canonical baselines.
+    3. Rigid ±145 px camera pans with `< 5` alive units preserve exact slot identities (zero off-by-one swap).
+    """
+    parser = StateParser()
+    w, h = 1280, 720
+
+    # 1. Canonical wide formation lock
+    wide_opp = [(w * r, h * 0.36) for r in (0.31, 0.40, 0.50, 0.60, 0.69)]
+    wide_my = [(w * r, h * 0.68) for r in (0.14, 0.33, 0.50, 0.66, 0.85)]
+    boxes_init = [{"cls": 0, "cx": x, "cy": y} for x, y in wide_opp] + [
+        {"cls": 1, "cx": x, "cy": y} for x, y in wide_my
+    ]
+    my_s, opp_s = parser.parse_frame(MY_DRAFT, OPP_DRAFT, boxes_init, w, h, now=1.0)
+    assert all(v["alive"] for v in my_s.values()) and all(v["alive"] for v in opp_s.values())
+
+    # 2. Zoomed ally camera angle (Slot 4 shifts +165px right, Slot 5 shifts -140px left) -> MUST refresh cleanly!
+    zoomed_my = [(w * r, h * 0.76) for r in (0.27, 0.39, 0.51, 0.62, 0.74)]
+    boxes_zoomed = [{"cls": 0, "cx": x, "cy": y} for x, y in wide_opp] + [
+        {"cls": 1, "cx": x, "cy": y} for x, y in zoomed_my
+    ]
+    my_z, _ = parser.parse_frame(MY_DRAFT, OPP_DRAFT, boxes_zoomed, w, h, now=1.4)
+    assert abs(my_z["Slot 4"]["pos"][0] - (w * 0.27)) <= 4
+    assert abs(my_z["Slot 5"]["pos"][0] - (w * 0.74)) <= 4
+    assert abs(parser.baseline_my["Slot 4"][0] - (w * 0.27)) <= 2.0
+
+    # 3. Mid-dash attack frame: Enemy Slot 2 dashes down to y=0.66h (y_span=0.30h > 0.26h) -> MUST NOT overwrite baseline_opp!
+    dash_opp = list(wide_opp)
+    dash_opp[2] = (w * 0.52, h * 0.66)
+    boxes_dash = [{"cls": 0, "cx": x, "cy": y} for x, y in dash_opp] + [
+        {"cls": 1, "cx": x, "cy": y} for x, y in zoomed_my
+    ]
+    parser.parse_frame(MY_DRAFT, OPP_DRAFT, boxes_dash, w, h, now=1.8)
+    assert abs(parser.baseline_opp["Slot 2"][1] - (h * 0.36)) <= 2.0
+
+    # 4. Mid-battle 4v4 (Enemy Slot 4 & Ally Slot 5 defeated > 3.5s ago) + sudden +145px camera pan!
+    #    Rigid shift pre-alignment + order-preserving DP MUST keep every surviving unit locked with zero slot swap!
+    ko_boxes = [{"cls": 0, "cx": x, "cy": y} for x, y in wide_opp[:4]] + [
+        {"cls": 1, "cx": x, "cy": y} for x, y in zoomed_my[:4]
+    ]
+    parser.parse_frame(MY_DRAFT, OPP_DRAFT, ko_boxes, w, h, now=6.0)
+
+    pan_dx, pan_dy = 145.0, -24.0
+    panned_4v4 = [{"cls": 0, "cx": x + pan_dx, "cy": y + pan_dy} for x, y in wide_opp[:4]] + [
+        {"cls": 1, "cx": x + pan_dx, "cy": y + pan_dy} for x, y in zoomed_my[:4]
+    ]
+    my_pan, opp_pan = parser.parse_frame(MY_DRAFT, OPP_DRAFT, panned_4v4, w, h, now=6.3)
+    assert opp_pan["Slot 5"]["alive"] and abs(opp_pan["Slot 5"]["pos"][0] - (wide_opp[0][0] + pan_dx)) <= 12
+    assert opp_pan["Slot 1"]["alive"] and abs(opp_pan["Slot 1"]["pos"][0] - (wide_opp[3][0] + pan_dx)) <= 12
+    assert not opp_pan["Slot 4"]["alive"]
+    assert my_pan["Slot 4"]["alive"] and abs(my_pan["Slot 4"]["pos"][0] - (zoomed_my[0][0] + pan_dx)) <= 12
+    assert my_pan["Slot 3"]["alive"] and abs(my_pan["Slot 3"]["pos"][0] - (zoomed_my[3][0] + pan_dx)) <= 12
+    assert not my_pan["Slot 5"]["alive"]
+

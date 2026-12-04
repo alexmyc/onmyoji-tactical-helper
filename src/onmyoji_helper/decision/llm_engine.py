@@ -9,6 +9,7 @@ import gc
 import json
 import logging
 import os
+import sys
 from typing import Any
 
 from onmyoji_helper.infra.env_loader import get_clean_env
@@ -19,6 +20,25 @@ logger = logging.getLogger("OnmyojiHelper")
 VALID_SLOTS = frozenset({"Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"})
 VALID_SKILLS = frozenset({"S1", "S2", "S3", "S4"})
 _TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
+
+
+def trim_process_memory() -> None:
+    """Hints the Windows memory manager to trim released working-set pages back to the OS."""
+    if sys.platform != "win32":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        handle = kernel32.GetCurrentProcess()
+        kernel32.SetProcessWorkingSetSize.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+        ]
+        kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
+        kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception as exc:
+        logger.debug(f"[TacticalEngine] Process working set trim skipped: {exc}")
 
 
 def is_force_lite_engine() -> bool:
@@ -175,14 +195,28 @@ class TacticalEngine:
             self.device_mode = "輕量規則模式 (GPU失敗備援)"
 
     def release(self) -> None:
-        """Releases the Llama instance and reclaims memory."""
-        if self.llm is not None:
+        """Explicitly closes the underlying llama.cpp runtime and reclaims RAM/VRAM."""
+        llm_ref = self.llm
+        self.llm = None
+        if llm_ref is not None:
             try:
-                del self.llm
+                close_fn = getattr(llm_ref, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                else:
+                    stack = getattr(llm_ref, "_stack", None)
+                    stack_close = getattr(stack, "close", None) if stack is not None else None
+                    if callable(stack_close):
+                        stack_close()
             except Exception as exc:
-                logger.debug(f"[TacticalEngine] LLM release cleanup note: {exc}")
-            self.llm = None
+                logger.debug(f"[TacticalEngine] LLM close cleanup note: {exc}")
+            try:
+                del llm_ref
+            except Exception as exc:
+                logger.debug(f"[TacticalEngine] LLM reference delete note: {exc}")
             gc.collect()
+            gc.collect()
+            trim_process_memory()
 
     def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
         """Generates concise tactical advice via Gemma-4 chat completion or deterministic rules."""

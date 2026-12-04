@@ -10,31 +10,35 @@ if not "%~1"=="" (
 )
 
 echo ============================================================================
-echo   Onmyoji Tactical Helper - Hardened Cython .pyd ^& Release Builder
+echo   Onmyoji Tactical Helper - Multi-Profile Release Builder
 echo ============================================================================
-echo   [1] Personal Full Edition        ^(dist\OnmyojiHelper_Personal^)
-echo       - 33 native .pyd modules + local .env + best.pt + local .gguf
+echo   [1] Hardened Full Edition ^(with Local LLM^)
+echo       - dist\OnmyojiHelper_Hardened_Full
+echo       - Cython .pyd + WARNING log + whitelist .env + best.pt + local .gguf
 echo.
-echo   [2] HR / Recruiter Demo Edition  ^(dist\OnmyojiHelper_HR_Demo + Win64.zip^)
-echo       - 33 native .pyd modules + ZERO .env + auto-opens Offline Demo on click
+echo   [2] Hardened Lite Edition ^(No LLM^)
+echo       - dist\OnmyojiHelper_Hardened_Lite
+echo       - Cython .pyd + whitelist .env + best.pt + excludes llama_cpp + Rule Tier
 echo.
-echo   [3] Friend Full Edition - CUDA   ^(dist\OnmyojiHelper_Friend_Full^)
-echo       - Hardened .pyd + WARNING log + whitelist .env + bundled local .gguf
+echo   [3] Offline Evaluation Sandbox
+echo       - dist\OnmyojiHelper_Evaluation_Sandbox + Win64.zip
+echo       - Cython .pyd + ZERO .env + No UAC + auto-opens Offline Demo on click
 echo.
-echo   [4] Friend Lite Edition - No GPU ^(dist\OnmyojiHelper_Friend_Lite^)
-echo       - Hardened .pyd + whitelist .env + excludes llama_cpp + FORCE_LITE_ENGINE=1
+echo   [4] Standard Full Edition ^(Unencrypted + Local LLM^)
+echo       - dist\OnmyojiHelper_Standard_Full
+echo       - Standard Python modules ^(no Cython^) + local .env + best.pt + local .gguf
 echo ============================================================================
 set "choice="
-set /p choice=Select edition [1-4, press Enter for default 2 (HR Demo)]: 
+set /p choice=Select edition [1-4, press Enter for default 3 (Offline Evaluation Sandbox)]: 
 
 if "%choice%"=="1" (
-    python build_release.py --profile personal --workers 2
-) else if "%choice%"=="3" (
-    python build_release.py --profile friend-full --workers 2
+    python build_release.py --profile hardened-full --workers 2
+) else if "%choice%"=="2" (
+    python build_release.py --profile hardened-lite --workers 2
 ) else if "%choice%"=="4" (
-    python build_release.py --profile friend-lite --workers 2
+    python build_release.py --profile standard-full --workers 2
 ) else (
-    python build_release.py --profile hr-demo --workers 2
+    python build_release.py --profile eval-sandbox --workers 2
 )
 
 :done

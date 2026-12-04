@@ -1,22 +1,30 @@
 """Draft Screen OCR Scanner Module for Onmyoji Tactical Helper.
 
 Encapsulates RapidOCR lazy initialization (DirectML/CPU memory-isolated, `use_cls=False`
-matching `daf2cea` horizontal UI layout), Ban-phase widened top-center ROI (`x >= 0.36`),
-adaptive target-height scaling across shrunk/native/enlarged windows, localized 98th-percentile
-motion-diff gating, and two-tier confidence filtering.
+with high-recall `Bilibili spider`-tuned `det_thresh=0.14` / `det_unclip_ratio=2.0`),
+4-zone dark-aware LAB-CLAHE + adaptive Gamma + unsharp preprocessing, adaptive target-height
+scaling across shrunk/native/enlarged windows, dark seam separation between stitched ally/opp
+ROIs, vertical multi-box name merging, 8x4 local-grid motion-diff gating, and sliding-window
+two-tier confidence verification.
 """
 
 import logging
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from typing import Any
 
 import cv2
 import numpy as np
 
+from onmyoji_helper.domain.draft_matcher import (
+    clean_ocr_text,
+    strip_ban_ui_phrases,
+)
+
 logger = logging.getLogger("OnmyojiHelper")
 
-# Adaptive target height band for `roi_opp_color` (`h_opp ≈ 0.55 * client_h`):
+# Adaptive target height band for `roi_opp_color` (`h_opp ≈ 0.56 * client_h`):
 # - Shrunk window (e.g. 540p, h_opp≈297, glyph≈15px): upscales to 400px (glyph≈21px) via INTER_LINEAR.
 # - Native window (e.g. 720p–833p, h_opp≈380–460, glyph≈20–25px): kept 1:1 without blur!
 # - Enlarged/1080p+ window (h_opp>460, glyph≈30–45px): area-downscales to 440px via INTER_AREA,
@@ -30,16 +38,227 @@ OCR_FALLBACK_INTERVAL: float = 1.2
 IN_BATTLE_DIFF_INTERVAL: float = 4.5
 POST_PICK_BAN_SCAN_SEC: float = 25.0
 TOP_BAN_PAD_PX: int = 10
+STITCH_GAP_PX: int = 12
 DRAFT_MEAN_DIFF_THRESH: float = 3.2
 DRAFT_PEAK_DIFF_THRESH: float = 12.0
+DRAFT_GRID_DIFF_THRESH: float = 2.0
+DRAFT_GRID_CHANGED_RATIO: float = 0.022
+DRAFT_GRID_PIXEL_DELTA: int = 10
 DEFAULT_MIN_OCR_CONFIDENCE: float = 0.42
 DEFAULT_KNOWN_TOKEN_MIN_CONFIDENCE: float = 0.28
 DEFAULT_MIN_CONSECUTIVE_FRAMES: int = 2
+TEMPORAL_VOTE_WINDOW_SEC: float = 3.0
+
+# Dark-frame / localized shadowed-zone enhancement thresholds (ported from Bilibili spider)
+DARK_FRAME_MEAN_THRESH: float = 105.0
+DARK_ZONE_MEAN_THRESH: float = 75.0
+FLAT_FRAME_STD_THRESH: float = 2.2
+
+_CLAHE_MILD = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(8, 8))
+_CLAHE_STRONG = cv2.createCLAHE(clipLimit=3.4, tileGridSize=(8, 8))
+_GAMMA_LUT_CACHE: dict[int, np.ndarray] = {}
 
 # UI-structural Ban / Post-Pick Extra-Ban header keywords
 _DRAFT_HEADER_KEYWORDS: frozenset[str] = frozenset(
     {"禁", "禁選", "禁选", "禁用", "加禁", "已禁", "被禁", "對方禁", "对方禁"}
 )
+
+
+def _get_gamma_lut(gamma: float) -> np.ndarray:
+    key = int(round(gamma * 100))
+    lut = _GAMMA_LUT_CACHE.get(key)
+    if lut is None:
+        g = max(0.25, min(gamma, 1.5))
+        lut = np.array([((i / 255.0) ** g) * 255.0 for i in range(256)], dtype=np.uint8)
+        _GAMMA_LUT_CACHE[key] = lut
+    return lut
+
+
+def preprocess_draft_roi_for_ocr(
+    roi_bgr: np.ndarray,
+    dark_mean_thresh: float = DARK_FRAME_MEAN_THRESH,
+    dark_zone_thresh: float = DARK_ZONE_MEAN_THRESH,
+) -> tuple[np.ndarray, bool]:
+    """Applies localized 4-zone dark-frame rescue (percentile LUT + LAB-CLAHE + Gamma + unsharp).
+
+    - Well-lit native frames (`mean >= 105` and all 4 horizontal zones `>= 75`) pass through
+      unmodified with minimal overhead.
+    - Pure flat/black synthetic frames (`std < 2.2`) pass through untouched without amplifying noise.
+    - Dimmed draft panels or locally shadowed columns automatically receive LAB-CLAHE, adaptive
+      Gamma lift, and gentle unsharp masking to clarify stylized calligraphy strokes.
+    """
+    if roi_bgr is None or roi_bgr.size == 0 or roi_bgr.ndim < 3:
+        return roi_bgr, False
+
+    gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+    mean_arr, std_arr = cv2.meanStdDev(gray)
+    mean_val = float(mean_arr[0][0])
+    std_val = float(std_arr[0][0])
+
+    if std_val < FLAT_FRAME_STD_THRESH:
+        return roi_bgr, False
+
+    gw = gray.shape[1]
+    if gw >= 16:
+        q = gw // 4
+        min_zone_mean = min(
+            float(np.mean(gray[:, 0:q])),
+            float(np.mean(gray[:, q : 2 * q])),
+            float(np.mean(gray[:, 2 * q : 3 * q])),
+            float(np.mean(gray[:, 3 * q : gw])),
+        )
+    else:
+        min_zone_mean = mean_val
+
+    if mean_val >= dark_mean_thresh and min_zone_mean >= dark_zone_thresh:
+        return roi_bgr, False
+
+    work = roi_bgr
+    stretched = False
+    if mean_val < 48.0:
+        sample_g = gray[::2, ::2] if gray.size > 65536 else gray
+        p_lo, p_hi = np.percentile(sample_g, (2.0, 99.6))
+        span = float(p_hi - p_lo)
+        if span >= 6.0:
+            lut_idx = np.arange(256, dtype=np.float32)
+            stretch_lut = np.clip((lut_idx - float(p_lo)) * (235.0 / span), 0.0, 255.0).astype(np.uint8)
+            work = cv2.LUT(work, stretch_lut)
+            stretched = True
+
+    eff_dark_mean = min(mean_val, min_zone_mean)
+    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = _CLAHE_STRONG if eff_dark_mean < 58.0 else _CLAHE_MILD
+    l_clahe = clahe.apply(l_ch)
+    work_clahe = cv2.cvtColor(cv2.merge((l_clahe, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+
+    if (48.0 <= mean_val < dark_mean_thresh) or (not stretched and mean_val < dark_mean_thresh):
+        norm_mean = max(mean_val, 14.0) / 255.0
+        gamma = float(np.clip(np.log(142.0 / 255.0) / np.log(norm_mean), 0.34, 0.80))
+        work_lit = cv2.LUT(work_clahe, _get_gamma_lut(gamma))
+    else:
+        work_lit = work_clahe
+
+    blur = cv2.GaussianBlur(work_lit, (0, 0), sigmaX=1.0)
+    enhanced = cv2.addWeighted(work_lit, 1.30, blur, -0.30, 0)
+    return enhanced, True
+
+
+def merge_vertical_ocr_boxes(
+    raw_items: list[Any],
+    min_box_conf: float = 0.25,
+) -> list[Any]:
+    """Merges vertically stacked single/short OCR boxes into joined vertical shikigami names.
+
+    Adapted from `Bilibili spider`'s `merge_vertical_ocr_boxes`: when DBNet splits a vertical
+    nameplate (e.g. `['禪', '心', '雲', '外', '鏡']` or `['大夜摩', '天閻魔']`) into separate
+    boxes aligned along X and contiguous along Y, appends the assembled vertical box alongside
+    the original items so recall rises sharply without ever disturbing horizontal labels.
+    """
+    if len(raw_items) < 2:
+        return list(raw_items)
+
+    vertical_boxes: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, (list, tuple)) or len(item) < 3 or item[0] is None or item[1] is None:
+            continue
+        try:
+            conf = float(item[2])
+        except (TypeError, ValueError):
+            continue
+        if conf < min_box_conf:
+            continue
+        raw_s = str(item[1]).strip()
+        if not raw_s:
+            continue
+        cleaned_norm = strip_ban_ui_phrases(raw_s)
+        if not cleaned_norm:
+            continue
+        # Keep readable raw glyphs (with punctuation/spaces trimmed) while letting matcher canonicalize Trad/Simp
+        cleaned = raw_s.replace(" ", "")
+        poly = item[0]
+        if not isinstance(poly, (list, tuple)) or len(poly) < 4:
+            continue
+        try:
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+        except (TypeError, ValueError, IndexError):
+            continue
+        x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+        w = max(1.0, x2 - x1)
+        h = max(1.0, y2 - y1)
+        # Skip clearly horizontal multi-character labels so they never merge vertically
+        if len(cleaned) >= 2 and w > h * 1.75:
+            continue
+        char_h = (h / float(max(1, len(cleaned)))) if (len(cleaned) >= 2 and h > w * 1.25) else h
+        vertical_boxes.append(
+            {
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "w": w,
+                "h": h,
+                "cx": (x1 + x2) * 0.5,
+                "cy": (y1 + y2) * 0.5,
+                "char_h": max(10.0, char_h),
+                "text": cleaned,
+                "conf": conf,
+            }
+        )
+
+    if len(vertical_boxes) < 2:
+        return list(raw_items)
+
+    vertical_boxes.sort(key=lambda b: (b["y1"], b["cx"]))
+    columns: list[list[dict[str, Any]]] = []
+    for box in vertical_boxes:
+        best_col_idx = -1
+        best_dx = 1e9
+        for idx, col in enumerate(columns):
+            last = col[-1]
+            col_cx = sum(c["cx"] for c in col) / float(len(col))
+            ref_w = max(box["w"], max(c["w"] for c in col))
+            ref_ch = max(box["char_h"], last["char_h"], 14.0)
+
+            dx = abs(box["cx"] - col_cx)
+            horiz_overlap = min(box["x2"], last["x2"]) - max(box["x1"], last["x1"])
+            x_ok = (dx <= max(12.0, ref_w * 0.70)) or (horiz_overlap >= -0.25 * min(box["w"], last["w"]))
+            if not x_ok:
+                continue
+
+            gap_y = box["y1"] - last["y2"]
+            y_ok = (-0.45 * ref_ch) <= gap_y <= (1.75 * ref_ch)
+            if not y_ok:
+                continue
+
+            if dx < best_dx:
+                best_dx = dx
+                best_col_idx = idx
+
+        if best_col_idx >= 0:
+            columns[best_col_idx].append(box)
+        else:
+            columns.append([box])
+
+    result: list[Any] = list(raw_items)
+    for col in columns:
+        if len(col) < 2:
+            continue
+        col.sort(key=lambda b: (b["cy"], b["y1"]))
+        joined = "".join(b["text"] for b in col)
+        if len(joined) < 2:
+            continue
+        total_chars = sum(max(1, len(b["text"])) for b in col)
+        avg_conf = sum(b["conf"] * max(1, len(b["text"])) for b in col) / float(max(1, total_chars))
+        mx1 = min(b["x1"] for b in col)
+        my1 = min(b["y1"] for b in col)
+        mx2 = max(b["x2"] for b in col)
+        my2 = max(b["y2"] for b in col)
+        merged_poly = [[mx1, my1], [mx2, my1], [mx2, my2], [mx1, my2]]
+        result.append((merged_poly, joined, avg_conf))
+
+    return result
 
 
 def _normalize_matched_known_token(
@@ -48,28 +267,22 @@ def _normalize_matched_known_token(
     multi_char_known: tuple[str, ...] = (),
 ) -> str | None:
     """Returns a canonical token key if `text` matches injected `known_tokens` or Ban headers."""
-    cleaned = text.strip()
+    cleaned = clean_ocr_text(text)
     if not cleaned:
         return None
     if cleaned in known_whitelist or cleaned in _DRAFT_HEADER_KEYWORDS:
         return cleaned
-    if any(kw in cleaned for kw in ("禁用", "禁選", "禁选", "加禁", "已禁", "被禁")):
-        remainder = (
-            cleaned.replace("禁用", "")
-            .replace("禁選", "")
-            .replace("禁选", "")
-            .replace("加禁", "")
-            .replace("已禁", "")
-            .replace("被禁", "")
-            .replace("對方", "")
-            .replace("对方", "")
-            .strip()
-        )
-        if not remainder or remainder in known_whitelist:
-            return cleaned
+
+    stripped = strip_ban_ui_phrases(text)
+    if stripped and stripped != cleaned:
+        if stripped in known_whitelist:
+            return stripped
         for mk in multi_char_known:
-            if mk in remainder:
+            if mk in stripped:
                 return mk
+    elif any(kw in cleaned for kw in ("禁用", "禁選", "禁选", "加禁", "已禁", "被禁")):
+        return cleaned
+
     for mk in multi_char_known:
         if mk in cleaned:
             return mk
@@ -101,7 +314,7 @@ def compute_adaptive_opp_size(w_opp: int, h_opp: int) -> tuple[int, int, int]:
 
 
 class DraftOcrScanner:
-    """Performs motion-throttled dual-column RapidOCR scanning with adaptive height scaling."""
+    """Performs motion-throttled dual-column RapidOCR scanning with adaptive height & dark rescue."""
 
     def __init__(
         self,
@@ -111,14 +324,21 @@ class DraftOcrScanner:
         min_consecutive_frames: int = DEFAULT_MIN_CONSECUTIVE_FRAMES,
         known_tokens: Iterable[str] | None = None,
     ) -> None:
-        """Initializes motion-diff buffers, injected domain whitelist, and temporal streak state."""
+        """Initializes motion-diff buffers, injected domain whitelist, and temporal vote state."""
         self._ocr_engine: Callable[[np.ndarray], tuple[Any, Any]] | None = ocr_callable
         self.min_confidence: float = float(min_confidence)
         self.known_token_min_confidence: float = float(known_token_min_confidence)
         self.min_consecutive_frames: int = max(1, int(min_consecutive_frames))
-        self.known_whitelist: frozenset[str] = frozenset(
-            t.strip() for t in (known_tokens or ()) if t and t.strip()
-        )
+
+        normalized_tokens: set[str] = set()
+        for tok in known_tokens or ():
+            if tok and tok.strip():
+                normalized_tokens.add(tok.strip())
+                cleaned_tok = clean_ocr_text(tok)
+                if cleaned_tok:
+                    normalized_tokens.add(cleaned_tok)
+
+        self.known_whitelist: frozenset[str] = frozenset(normalized_tokens)
         self._multi_char_known: tuple[str, ...] = tuple(
             sorted((t for t in self.known_whitelist if len(t) >= 2), key=len, reverse=True)
         )
@@ -128,10 +348,11 @@ class DraftOcrScanner:
         self.last_ocr_time: float = 0.0
         self.last_window_size: tuple[int, int] = (0, 0)
         self._five_picks_enter_ts: float = 0.0
-        self._token_streaks: dict[str, dict[str, int]] = {}
+        self._token_votes: dict[str, dict[str, deque[float]]] = {}
+        self._pending_latest_cols: dict[str, bool] = {}
 
     def _ensure_ocr_engine(self) -> Callable[[np.ndarray], tuple[Any, Any]]:
-        """Lazily initializes RapidOCR (`use_cls=False` matching `daf2cea` horizontal layout)."""
+        """Lazily initializes RapidOCR (`use_cls=False` with high-recall `Bilibili spider` det params)."""
         if self._ocr_engine is None:
             from rapidocr_onnxruntime import RapidOCR
 
@@ -140,39 +361,48 @@ class DraftOcrScanner:
                 intra_op_num_threads=2,
                 inter_op_num_threads=1,
                 use_cls=False,
-                det_box_thresh=0.3,
-                det_unclip_ratio=1.8,
-                det_thresh=0.3,
+                det_limit_type="max",
+                det_limit_side_len=1152,
+                det_box_thresh=0.14,
+                det_unclip_ratio=2.0,
+                det_thresh=0.14,
             )
         return self._ocr_engine
 
     def reset_motion_cache(self) -> None:
-        """Resets ROI blur buffers and multi-frame OCR streak counters on match reset or resize."""
+        """Resets ROI blur buffers and multi-frame OCR vote history on match reset or resize."""
         self.prev_opp_small_blur = None
         self.prev_my_small_blur = None
         self._five_picks_enter_ts = 0.0
-        self._token_streaks.clear()
+        self._token_votes.clear()
+        self._pending_latest_cols.clear()
 
     def _has_pending_verifications(self) -> bool:
-        """Returns True if any medium-confidence known token is awaiting next-frame confirmation."""
-        target = self.min_consecutive_frames
-        if target <= 1:
+        """Returns True if the most recent scan observed a medium-confidence token awaiting confirmation."""
+        if self.min_consecutive_frames <= 1:
             return False
-        return any(
-            0 < streak < target
-            for col_streaks in self._token_streaks.values()
-            for streak in col_streaks.values()
-        )
+        return any(self._pending_latest_cols.values())
 
     @staticmethod
     def _is_roi_static(curr_blur: np.ndarray, prev_blur: np.ndarray) -> bool:
-        """Checks both global mean diff and 99.5th-percentile localized patch diff (~0.5% ROI card label)."""
+        """Checks global mean diff, 99.5th-percentile peak diff, and 8x4 local grid max diff."""
         delta = cv2.absdiff(curr_blur, prev_blur)
         mean_diff = float(cv2.mean(delta)[0])
         if mean_diff >= DRAFT_MEAN_DIFF_THRESH:
             return False
         peak_diff = float(np.percentile(delta, 99.5))
-        return peak_diff < DRAFT_PEAK_DIFF_THRESH
+        if peak_diff >= DRAFT_PEAK_DIFF_THRESH:
+            return False
+        # 8x4 local grid check (120x80 -> 4 rows of 20px, 8 cols of 15px) catches localized card flips
+        if delta.shape == (80, 120):
+            tiled = delta.reshape(4, 20, 8, 15)
+            grid_max_mean = float(tiled.mean(axis=(1, 3)).max())
+            if grid_max_mean >= DRAFT_GRID_DIFF_THRESH:
+                return False
+            grid_max_ratio = float((tiled > DRAFT_GRID_PIXEL_DELTA).mean(axis=(1, 3)).max())
+            if grid_max_ratio >= DRAFT_GRID_CHANGED_RATIO:
+                return False
+        return True
 
     def _filter_column_temporal(
         self,
@@ -180,22 +410,34 @@ class DraftOcrScanner:
         raw_items: list[Any],
         min_conf: float,
         known_conf: float,
+        now_ts: float,
     ) -> tuple[list[Any], int]:
-        """Applies two-tier + cross-frame consecutive verification to a single ROI column.
+        """Applies two-tier + sliding-window multi-frame verification to a single ROI column.
 
         - `score >= min_conf` (default `0.42`): immediate single-frame pass.
-        - `known_conf <= score < min_conf` (`0.28..0.42`) AND in `known_whitelist`: requires
-          appearing in `min_consecutive_frames` (`2`) consecutive scans of `column_key`.
+        - `known_conf <= score < min_conf` (`0.28..0.42`) AND in `known_whitelist`: confirms once
+          seen `min_consecutive_frames` (`2`) times within `TEMPORAL_VOTE_WINDOW_SEC` (`3.0s`),
+          surviving brief single-frame sparkle flickers while still rejecting 1-frame noise.
         - Otherwise: dropped immediately.
         """
         if min_conf <= 0.0:
+            self._pending_latest_cols[column_key] = False
             return list(raw_items), 0
 
-        prev_streaks = self._token_streaks.get(column_key, {})
-        next_streaks: dict[str, int] = {}
+        col_votes = self._token_votes.setdefault(column_key, {})
+        cutoff = now_ts - TEMPORAL_VOTE_WINDOW_SEC
+        for tok in list(col_votes.keys()):
+            dq = col_votes[tok]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if not dq:
+                del col_votes[tok]
+
         kept: list[Any] = []
         dropped = 0
         required_frames = self.min_consecutive_frames
+        recorded_this_frame: set[str] = set()
+        has_pending_this_frame = False
 
         for res in raw_items:
             if not isinstance(res, (list, tuple)) or len(res) < 3 or res[2] is None:
@@ -213,24 +455,25 @@ class DraftOcrScanner:
             )
 
             if score >= min_conf:
-                if matched_tok is not None:
-                    next_streaks[matched_tok] = max(
-                        next_streaks.get(matched_tok, 0),
-                        prev_streaks.get(matched_tok, 0) + 1,
-                        required_frames,
-                    )
+                if matched_tok is not None and matched_tok not in recorded_this_frame:
+                    dq = col_votes.setdefault(matched_tok, deque(maxlen=8))
+                    dq.append(now_ts)
+                    recorded_this_frame.add(matched_tok)
                 kept.append(res)
             elif score >= known_conf and matched_tok is not None:
-                new_streak = max(next_streaks.get(matched_tok, 0), prev_streaks.get(matched_tok, 0) + 1)
-                next_streaks[matched_tok] = new_streak
-                if new_streak >= required_frames:
+                dq = col_votes.setdefault(matched_tok, deque(maxlen=8))
+                if matched_tok not in recorded_this_frame:
+                    dq.append(now_ts)
+                    recorded_this_frame.add(matched_tok)
+                if len(dq) >= required_frames:
                     kept.append(res)
                 else:
+                    has_pending_this_frame = True
                     dropped += 1
             else:
                 dropped += 1
 
-        self._token_streaks[column_key] = next_streaks
+        self._pending_latest_cols[column_key] = has_pending_this_frame
         return kept, dropped
 
     def scan_draft_rois(
@@ -289,13 +532,14 @@ class DraftOcrScanner:
                 if diff_opp < 6.0 and (now_ts - self.last_ocr_time) < IN_BATTLE_DIFF_INTERVAL:
                     run_ocr = False
         else:
+            # Gently widened ally column (0.05..0.26) prevents clipping 5–6 char shikigami names
             my_y_start, my_y_end = int(h * 0.08), opp_y_end
-            my_x_start, my_x_end = int(w * 0.08), int(w * 0.22)
+            my_x_start, my_x_end = int(w * 0.05), int(w * 0.26)
             roi_my_color = screen_color[my_y_start:my_y_end, my_x_start:my_x_end]
             roi_my_motion_gray = screen_gray[my_y_start:my_y_end, my_x_start:my_x_end]
             curr_my_small_blur = get_downsampled_blur(roi_my_motion_gray)
 
-            # Never skip OCR before Ban lock, during post-pick extra-ban window, or while pending streak
+            # Never skip OCR before Ban lock, during post-pick extra-ban window, or while pending vote
             if (
                 is_active_state
                 and has_locked_opp_ban
@@ -344,7 +588,7 @@ class DraftOcrScanner:
                 ocr_settle, _ = ocr_fn(settle_img)
                 raw_settle = list(ocr_settle) if ocr_settle else []
                 ocr_opp, dropped = self._filter_column_temporal(
-                    "settle", raw_settle, conf_thresh, known_thresh
+                    "settle", raw_settle, conf_thresh, known_thresh, now_ts
                 )
                 if dropped > 0:
                     logger.debug(
@@ -377,15 +621,20 @@ class DraftOcrScanner:
                     roi_my_color, (target_w_my, target_h_my), interpolation=my_interp
                 )
 
-            # Pad top & right border so top-edge Ban banners / far-right Ban cards never clip in DBNet
+            # Dark-frame / shadowed-zone rescue before stitching (pass-through on well-lit frames)
+            img_my_proc, _ = preprocess_draft_roi_for_ocr(img_my_resized)
+            img_opp_proc, _ = preprocess_draft_roi_for_ocr(img_opp_resized)
+
+            # Pad top & outer borders + 12px dark seam bar so DBNet (unclip=2.0) never fuses ally/opp text
             img_my_padded = cv2.copyMakeBorder(
-                img_my_resized, TOP_BAN_PAD_PX, 4, 4, 0, cv2.BORDER_REPLICATE
+                img_my_proc, TOP_BAN_PAD_PX, 4, 4, 0, cv2.BORDER_REPLICATE
             )
             img_opp_padded = cv2.copyMakeBorder(
-                img_opp_resized, TOP_BAN_PAD_PX, 4, 0, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
+                img_opp_proc, TOP_BAN_PAD_PX, 4, 0, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
             )
-            combined_roi = np.hstack((img_my_padded, img_opp_padded))
-            x_border = img_my_padded.shape[1]
+            seam_bar = np.zeros((img_my_padded.shape[0], STITCH_GAP_PX, 3), dtype=np.uint8)
+            combined_roi = np.hstack((img_my_padded, seam_bar, img_opp_padded))
+            x_border = img_my_padded.shape[1] + (STITCH_GAP_PX * 0.5)
 
             ocr_combined, _ = ocr_fn(combined_roi)
             raw_my: list[Any] = []
@@ -399,8 +648,17 @@ class DraftOcrScanner:
                     else:
                         raw_opp.append(res)
 
-            ocr_my, dropped_my = self._filter_column_temporal("my", raw_my, conf_thresh, known_thresh)
-            ocr_opp, dropped_opp = self._filter_column_temporal("opp", raw_opp, conf_thresh, known_thresh)
+            # Assemble vertically split shikigami names (e.g. Ban vertical banners / tall nameplates)
+            merged_my = merge_vertical_ocr_boxes(raw_my, min_box_conf=known_thresh)
+            merged_opp = merge_vertical_ocr_boxes(raw_opp, min_box_conf=known_thresh)
+
+            ocr_my, dropped_my = self._filter_column_temporal(
+                "my", merged_my, conf_thresh, known_thresh, now_ts
+            )
+            ocr_opp, dropped_opp = self._filter_column_temporal(
+                "opp", merged_opp, conf_thresh, known_thresh, now_ts
+            )
+
             total_dropped = dropped_my + dropped_opp
             if total_dropped > 0:
                 logger.debug(

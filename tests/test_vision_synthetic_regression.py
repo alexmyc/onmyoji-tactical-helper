@@ -28,6 +28,8 @@ from onmyoji_helper.vision.draft_ocr_scanner import (
     TOP_BAN_PAD_PX,
     DraftOcrScanner,
     compute_adaptive_opp_size,
+    merge_vertical_ocr_boxes,
+    preprocess_draft_roi_for_ocr,
 )
 from onmyoji_helper.vision.spatial_tracker import StateParser
 from onmyoji_helper.vision.turn_detector import TurnDetector
@@ -149,6 +151,180 @@ def test_turn_detector_rejects_vfx_flashbang_and_enforces_temporal_debounce(
     assert detector.is_my_turn(vfx_flash, frame_seq=5) is True
     sim_clock[0] = 202.60
     assert detector.is_my_turn(vfx_flash, frame_seq=6) is True
+
+
+def test_turn_detector_rejects_colorful_slot1_background_and_handles_monochrome_and_4skill_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies textured colorful background in empty `slot_1` is never marked available,
+    monochrome ink skills with lit golden bezels are recognized, bright desaturated cooldowns
+    are rejected, and back-to-back 3-skill -> 4-skill ally turns dynamically unlock `slot_1`.
+    """
+    detector = TurnDetector()
+    sim_clock = [300.0]
+    monkeypatch.setattr(turn_mod.time, "time", lambda: sim_clock[0])
+
+    # Build busy bright golden/floral arena background (similar to real glowing petals in slot_1)
+    rng = np.random.default_rng(2026)
+    noisy_bg = rng.integers(110, 235, size=(FRAME_H, FRAME_W, 3), dtype=np.uint8)
+    noisy_bg = cv2.GaussianBlur(noisy_bg, (7, 7), 0)
+    # Paint colorful bright blobs right inside empty slot_1
+    s1_cx, s1_cy = _slot_center_px(detector, "slot_1")
+    cv2.ellipse(noisy_bg, (s1_cx - 8, s1_cy + 5), (18, 12), 25, 0, 360, (60, 215, 250), -1)
+    cv2.ellipse(noisy_bg, (s1_cx + 12, s1_cy - 6), (14, 10), -20, 0, 360, (45, 190, 245), -1)
+
+    # Non-turn busy background MUST be rejected completely
+    assert detector.is_my_turn(noisy_bg, frame_seq=1) is False
+    sim_clock[0] = 300.30
+    assert detector.is_my_turn(noisy_bg, frame_seq=2) is False
+    assert detector.detect_available_skills(noisy_bg, frame_seq=2) == {
+        "s1": False,
+        "s2": False,
+        "s3": False,
+        "s4": False,
+    }
+
+    # 3-skill unit on the same busy background:
+    # - slot_2 (s1): colorful active orange/cyan button -> True
+    # - slot_3 (s2): darkened charcoal cooldown button -> False
+    # - slot_4 (s3): monochrome silver-ink active button with brightly lit golden outer bezel -> True
+    frame_3skill_noisy = noisy_bg.copy()
+    radius = 28
+    for sk, mode in (("slot_2", "color"), ("slot_3", "dark"), ("slot_4", "mono_gold")):
+        cx, cy = _slot_center_px(detector, sk)
+        if mode == "color":
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius - 1, (38, 178, 245), -1, cv2.LINE_AA)
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius, (235, 245, 255), 2, cv2.LINE_AA)
+        elif mode == "dark":
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius - 1, (36, 36, 36), -1, cv2.LINE_AA)
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius, (115, 105, 85), 2, cv2.LINE_AA)
+        else:
+            # Silver/white monochrome ink interior (low saturation) + dark outer bevel + bright lit golden rim
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius + 1, (28, 24, 20), 2, cv2.LINE_AA)
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius - 2, (165, 165, 165), -1, cv2.LINE_AA)
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius - 11, (225, 225, 225), -1, cv2.LINE_AA)
+            cv2.circle(frame_3skill_noisy, (cx, cy), radius - 1, (45, 175, 230), 3, cv2.LINE_AA)
+
+    detector.reset_cache()
+    sim_clock[0] = 301.00
+    assert detector.is_my_turn(frame_3skill_noisy, frame_seq=10) is False
+    sim_clock[0] = 301.20
+    assert detector.is_my_turn(frame_3skill_noisy, frame_seq=11) is True
+    assert detector.get_skill_mapping(frame_3skill_noisy, frame_seq=11) == {
+        "s1": "slot_2",
+        "s2": "slot_3",
+        "s3": "slot_4",
+        "s4": None,
+    }
+    assert detector.detect_available_skills(frame_3skill_noisy, frame_seq=11) == {
+        "s1": True,
+        "s2": False,
+        "s3": True,
+        "s4": False,
+    }
+
+    # Back-to-back ally turn switches to a 4-skill unit WITHOUT dropping `is_turn_confirmed`:
+    # - slot_1 (s1): real 4th skill button (lit) -> True
+    # - slot_2 (s2): bright desaturated gray cooldown (gray rim, S=0) -> False
+    # - slot_3 (s3): lit -> True
+    # - slot_4 (s4): lit -> True
+    frame_4skill_noisy = noisy_bg.copy()
+    for sk, kind in (
+        ("slot_1", "lit"),
+        ("slot_2", "desat_gray"),
+        ("slot_3", "lit"),
+        ("slot_4", "lit"),
+    ):
+        cx, cy = _slot_center_px(detector, sk)
+        if kind == "lit":
+            cv2.circle(frame_4skill_noisy, (cx, cy), radius - 1, (45, 160, 235), -1, cv2.LINE_AA)
+            cv2.circle(frame_4skill_noisy, (cx, cy), radius, (235, 245, 255), 2, cv2.LINE_AA)
+        else:
+            cv2.circle(frame_4skill_noisy, (cx, cy), radius - 1, (140, 140, 140), -1, cv2.LINE_AA)
+            cv2.circle(frame_4skill_noisy, (cx, cy), radius, (210, 210, 210), 2, cv2.LINE_AA)
+
+    # Frame 1 of 4-skill unit votes 4 (held 1 frame against single-frame flicker), Frame 2 confirms 3 -> 4!
+    sim_clock[0] = 301.40
+    assert detector.is_my_turn(frame_4skill_noisy, frame_seq=12) is True
+    _ = detector.detect_available_skills(frame_4skill_noisy, frame_seq=12)
+    sim_clock[0] = 301.60
+    assert detector.is_my_turn(frame_4skill_noisy, frame_seq=13) is True
+    assert detector.get_skill_mapping(frame_4skill_noisy, frame_seq=13) == {
+        "s1": "slot_1",
+        "s2": "slot_2",
+        "s3": "slot_3",
+        "s4": "slot_4",
+    }
+    assert detector.detect_available_skills(frame_4skill_noisy, frame_seq=13) == {
+        "s1": True,
+        "s2": False,
+        "s3": True,
+        "s4": True,
+    }
+
+    # Explicit `invalidate_skill_mode()` immediately re-evaluates on Frame 1 when active ally switches
+    detector.invalidate_skill_mode()
+    assert detector.get_skill_mapping(frame_3skill_noisy, frame_seq=14) == {
+        "s1": "slot_2",
+        "s2": "slot_3",
+        "s3": "slot_4",
+        "s4": None,
+    }
+
+
+def test_turn_detector_preserves_head_two_button_occlusion_recall_and_shifted_4th_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies restored HEAD recall when 1 of 3 buttons is occluded by VFX, plus aspect-shifted
+    leftmost 4th-skill (`slot_1`) detection via right-anchored pitch extrapolation.
+    """
+    detector = TurnDetector()
+    sim_clock = [400.0]
+    monkeypatch.setattr(turn_mod.time, "time", lambda: sim_clock[0])
+
+    # 1. Even if slot_3 is occluded by VFX leaving only 2 right buttons (slot_2 & slot_4),
+    #    turn confirmation MUST still succeed with high recall (restored HEAD behavior).
+    occluded_2btn = _render_synthetic_combat_frame(detector, {"slot_2": True, "slot_4": True})
+    assert detector.is_my_turn(occluded_2btn, frame_seq=1) is False
+    sim_clock[0] = 400.20
+    assert detector.is_my_turn(occluded_2btn, frame_seq=2) is True
+    assert detector.get_skill_mapping(occluded_2btn, frame_seq=2) == {
+        "s1": "slot_2",
+        "s2": "slot_3",
+        "s3": "slot_4",
+        "s4": None,
+    }
+
+    # 2. Aspect-shifted 16:10-like 4-skill bar where slot_1 shifts left of canonical `0.726 * w`
+    detector.reset_cache()
+    detector.is_turn_confirmed = False
+    detector.invalidate_skill_mode()
+    w, h = 1280, 800
+    shifted_4 = np.full((h, w, 3), (20, 22, 26), dtype=np.uint8)
+    cy = int(round(h * 0.932))
+    radius = 30
+    # Right-anchored 16:10 centers: pitch = 0.086 * w -> slot_1 sits at 0.695 * w (shifted ~40px left!)
+    for cx_ratio in (0.695, 0.781, 0.867, 0.953):
+        cx = int(round(w * cx_ratio))
+        cv2.circle(shifted_4, (cx, cy), radius - 1, (45, 165, 240), -1, cv2.LINE_AA)
+        cv2.circle(shifted_4, (cx, cy), radius, (235, 245, 255), 2, cv2.LINE_AA)
+
+    sim_clock[0] = 401.00
+    assert detector.is_my_turn(shifted_4, frame_seq=10) is False
+    sim_clock[0] = 401.20
+    assert detector.is_my_turn(shifted_4, frame_seq=11) is True
+    assert detector.get_skill_mapping(shifted_4, frame_seq=11) == {
+        "s1": "slot_1",
+        "s2": "slot_2",
+        "s3": "slot_3",
+        "s4": "slot_4",
+    }
+    assert detector.detect_available_skills(shifted_4, frame_seq=11) == {
+        "s1": True,
+        "s2": True,
+        "s3": True,
+        "s4": True,
+    }
 
 
 def test_spatial_tracker_noisy_gaussian_jitter_and_random_single_frame_dropouts() -> None:
@@ -428,3 +604,62 @@ def test_draft_ocr_adaptive_resolution_scaling_and_1080p_localized_flip_motion()
         flip_1080p, None, is_active_state=True, has_locked_opp_ban=True, in_battle_five_picks=True, now=40.0
     )
     assert ran_settle is True and seen_shapes[-1][1] == 640
+
+
+def test_dark_roi_rescue_vertical_box_merging_and_flicker_resilient_temporal_vote() -> None:
+    """Verifies 4-zone dark-frame CLAHE/Gamma rescue, vertical OCR merging, and 1-frame flicker resilience."""
+    # 1. Severely dark shadowed draft ROI gets strong text contrast stretch; mid-dark gets Gamma lift; bright passes through
+    dark_roi = np.full((240, 320, 3), 24, dtype=np.uint8)
+    cv2.putText(dark_roi, "BAN", (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (72, 72, 72), 3)
+    proc_dark, enhanced_dark = preprocess_draft_roi_for_ocr(dark_roi)
+    assert enhanced_dark is True
+    assert float(np.max(proc_dark)) - float(np.median(proc_dark)) > (
+        float(np.max(dark_roi)) - float(np.median(dark_roi))
+    ) * 2.5
+
+    dim_roi = np.full((240, 320, 3), 65, dtype=np.uint8)
+    cv2.putText(dim_roi, "PICK", (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (130, 130, 130), 3)
+    proc_dim, enhanced_dim = preprocess_draft_roi_for_ocr(dim_roi)
+    assert enhanced_dim is True
+    assert float(np.mean(proc_dim)) > float(np.mean(dim_roi)) + 20.0
+
+    bright_roi = np.full((240, 320, 3), 165, dtype=np.uint8)
+    cv2.rectangle(bright_roi, (20, 20), (140, 140), (220, 220, 220), -1)
+    _, enhanced_bright = preprocess_draft_roi_for_ocr(bright_roi)
+    assert enhanced_bright is False
+
+    # 2. Vertical box merging joins stacked single-character boxes without merging horizontal text
+    stacked = [
+        ([[50.0, 20.0], [74.0, 20.0], [74.0, 44.0], [50.0, 44.0]], "禪", 0.72),
+        ([[51.0, 48.0], [73.0, 48.0], [73.0, 72.0], [51.0, 72.0]], "心", 0.74),
+        ([[50.0, 76.0], [74.0, 76.0], [74.0, 100.0], [50.0, 100.0]], "雲", 0.70),
+        ([[50.0, 104.0], [74.0, 104.0], [74.0, 128.0], [50.0, 128.0]], "外", 0.75),
+        ([[51.0, 132.0], [75.0, 132.0], [75.0, 156.0], [51.0, 156.0]], "鏡", 0.73),
+        ([[140.0, 30.0], [230.0, 30.0], [230.0, 58.0], [140.0, 58.0]], "不知火", 0.95),
+    ]
+    merged = merge_vertical_ocr_boxes(stacked)
+    texts = [r[1] for r in merged]
+    assert "禪心雲外鏡" in texts
+    assert "不知火" in texts
+
+    # 3. Sliding-window vote survives a 1-frame sparkle dropout within 3.0s window!
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    step_idx = [0]
+
+    def flicker_ocr(stitched: np.ndarray) -> tuple[list[Any], None]:
+        step_idx[0] += 1
+        opp_x = float(stitched.shape[1] - 120)
+        if step_idx[0] in (1, 3):
+            return ([([[opp_x, 80.0], [opp_x + 36, 80.0], [opp_x + 36, 112.0], [opp_x, 112.0]], "季", 0.36)], None)
+        return ([], None)
+
+    scanner = DraftOcrScanner(ocr_callable=flicker_ocr, known_tokens=repo.known_ocr_tokens)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    opp1, _, _ = scanner.scan_draft_rois(frame, None, True, False, False, now=10.0)
+    assert opp1 == []  # 1st vote held
+    opp2, _, _ = scanner.scan_draft_rois(frame, None, True, False, False, now=10.8)
+    assert opp2 == []  # brief 1-frame dropout
+    opp3, _, _ = scanner.scan_draft_rois(frame, None, True, False, False, now=11.6)
+    assert [r[1] for r in opp3] == ["季"]  # 2nd vote within 3.0s confirms cleanly!
+

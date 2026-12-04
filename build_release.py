@@ -1,26 +1,29 @@
 """Multi-Profile Cython .pyd & PyInstaller Release Builder for Onmyoji Tactical Helper.
 
-Compiles all Python modules under `src/onmyoji_helper/` into native Windows `.pyd`
-C-extensions via Cython 3.3 with anti-reverse-engineering hardening (`/O2 /DNDEBUG`,
-`/DEBUG:NONE`, stripped docstrings/bindings/traces), packages `OnmyojiHelper.exe` via
-PyInstaller, applies profile-specific asset/credential rules, and executes a strict
-post-build security & integrity audit. All terminal output uses pure English ASCII to
-prevent codepage garbling in Windows CMD / PowerShell.
+Packages `OnmyojiHelper.exe` via PyInstaller across four standalone distribution profiles
+(three Cython 3.3 hardened `.pyd` native C-extension profiles and one unencrypted standard
+Python module profile), applies profile-specific asset/credential isolation rules, and
+executes an automated post-build security, zero-log, and `--smoke-check` integrity audit.
+All terminal output uses pure English ASCII to prevent codepage garbling in Windows CMD
+and PowerShell.
 
 Supported Profiles (`--profile`):
-  1. `personal`    -> `dist/OnmyojiHelper_Personal/`
-                      33 `.pyd` modules + local `.env` + `best.pt` + local `.gguf` (if present).
-  2. `hr-demo`     -> `dist/OnmyojiHelper_HR_Demo/` + `dist/OnmyojiHelper_HR_Demo_Win64.zip`
-                      33 `.pyd` modules + ZERO `.env` (`.env.example` only) + `data/demo_default.flag`
-                      (launches clean Offline Demo directly on double-click without CLI args or UAC).
-  3. `friend-full` -> `dist/OnmyojiHelper_Friend_Full/`
-                      Hardened 33 `.pyd` modules + `ONMYOJI_LOG_LEVEL=WARNING` + local `.env`
-                      (enforces Google Sheets hardware whitelist) + `best.pt` + bundled `.gguf`
-                      under `data/models/` with auto-rewritten `LOCAL_LLM_MODEL_PATH`.
-  4. `friend-lite` -> `dist/OnmyojiHelper_Friend_Lite/`
-                      Hardened 33 `.pyd` modules + `ONMYOJI_LOG_LEVEL=WARNING` + local `.env`
-                      (enforces Google Sheets hardware whitelist) + `best.pt` + excludes `llama_cpp`
-                      & `.gguf`, injecting `FORCE_LITE_ENGINE=1` for low-spec / non-CUDA PCs.
+  1. `hardened-full` -> `dist/OnmyojiHelper_Hardened_Full/`
+                        Cython 3.3 hardened `.pyd` modules + converged `WARNING` log level
+                        + local `.env` (Google Sheets whitelist) + `best.pt` + bundled local
+                        `.gguf` under `data/models/` with rewritten `LOCAL_LLM_MODEL_PATH`.
+  2. `hardened-lite` -> `dist/OnmyojiHelper_Hardened_Lite/`
+                        Cython 3.3 hardened `.pyd` modules + converged `WARNING` log level
+                        + local `.env` + `best.pt` + excludes `llama_cpp` and `.gguf`,
+                        injecting `FORCE_LITE_ENGINE=1` for zero-VRAM rule inference.
+  3. `eval-sandbox`  -> `dist/OnmyojiHelper_Evaluation_Sandbox/`
+                        + `dist/OnmyojiHelper_Evaluation_Sandbox_Win64.zip`
+                        Cython 3.3 hardened `.pyd` modules + ZERO `.env` (`.env.example` only)
+                        + no UAC prompt + excludes heavy CV/LLM weights + `data/demo_default.flag`
+                        (launches Offline Evaluation Sandbox directly on double-click).
+  4. `standard-full` -> `dist/OnmyojiHelper_Standard_Full/`
+                        Standard unencrypted Python modules (skips Cython `.pyd` compilation)
+                        + local `.env` + `best.pt` + bundled local `.gguf` (if present).
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ class BuildProfileSpec:
     menu_number: str
     title: str
     output_folder_name: str
+    compile_cython: bool
     include_local_env: bool
     include_yolo_weights: bool
     include_local_gguf: bool
@@ -70,11 +74,12 @@ class BuildProfileSpec:
 
 
 PROFILES: dict[str, BuildProfileSpec] = {
-    "personal": BuildProfileSpec(
-        key="personal",
+    "hardened-full": BuildProfileSpec(
+        key="hardened-full",
         menu_number="1",
-        title="Personal Full Edition (Local .env + YOLO + Optional GGUF)",
-        output_folder_name="OnmyojiHelper_Personal",
+        title="Hardened Full Edition (with Local LLM)",
+        output_folder_name="OnmyojiHelper_Hardened_Full",
+        compile_cython=True,
         include_local_env=True,
         include_yolo_weights=True,
         include_local_gguf=True,
@@ -83,14 +88,32 @@ PROFILES: dict[str, BuildProfileSpec] = {
         require_uac_admin=True,
         write_demo_default_flag=False,
         force_lite_engine=False,
-        default_log_level=None,
+        default_log_level="WARNING",
         create_win64_zip=False,
     ),
-    "hr-demo": BuildProfileSpec(
-        key="hr-demo",
+    "hardened-lite": BuildProfileSpec(
+        key="hardened-lite",
         menu_number="2",
-        title="HR / Recruiter Demo Edition (Zero Credentials + Auto Offline Demo + ZIP)",
-        output_folder_name="OnmyojiHelper_HR_Demo",
+        title="Hardened Lite Edition (No LLM)",
+        output_folder_name="OnmyojiHelper_Hardened_Lite",
+        compile_cython=True,
+        include_local_env=True,
+        include_yolo_weights=True,
+        include_local_gguf=False,
+        exclude_llama_cpp=True,
+        exclude_heavy_cv_runtime=False,
+        require_uac_admin=True,
+        write_demo_default_flag=False,
+        force_lite_engine=True,
+        default_log_level="WARNING",
+        create_win64_zip=False,
+    ),
+    "eval-sandbox": BuildProfileSpec(
+        key="eval-sandbox",
+        menu_number="3",
+        title="Offline Evaluation Sandbox (Zero Credentials + Portable ZIP)",
+        output_folder_name="OnmyojiHelper_Evaluation_Sandbox",
+        compile_cython=True,
         include_local_env=False,
         include_yolo_weights=False,
         include_local_gguf=False,
@@ -101,13 +124,14 @@ PROFILES: dict[str, BuildProfileSpec] = {
         force_lite_engine=True,
         default_log_level=None,
         create_win64_zip=True,
-        zip_filename="OnmyojiHelper_HR_Demo_Win64.zip",
+        zip_filename="OnmyojiHelper_Evaluation_Sandbox_Win64.zip",
     ),
-    "friend-full": BuildProfileSpec(
-        key="friend-full",
-        menu_number="3",
-        title="Friend Full Edition - GPU / CUDA (Hardened .pyd + Whitelist .env + Bundled GGUF)",
-        output_folder_name="OnmyojiHelper_Friend_Full",
+    "standard-full": BuildProfileSpec(
+        key="standard-full",
+        menu_number="4",
+        title="Standard Full Edition (Unencrypted + Local LLM)",
+        output_folder_name="OnmyojiHelper_Standard_Full",
+        compile_cython=False,
         include_local_env=True,
         include_yolo_weights=True,
         include_local_gguf=True,
@@ -116,31 +140,15 @@ PROFILES: dict[str, BuildProfileSpec] = {
         require_uac_admin=True,
         write_demo_default_flag=False,
         force_lite_engine=False,
-        default_log_level="WARNING",
-        create_win64_zip=False,
-    ),
-    "friend-lite": BuildProfileSpec(
-        key="friend-lite",
-        menu_number="4",
-        title="Friend Lite Edition - Low-Spec / No CUDA (Hardened .pyd + Whitelist .env + Rule Engine)",
-        output_folder_name="OnmyojiHelper_Friend_Lite",
-        include_local_env=True,
-        include_yolo_weights=True,
-        include_local_gguf=False,
-        exclude_llama_cpp=True,
-        exclude_heavy_cv_runtime=False,
-        require_uac_admin=True,
-        write_demo_default_flag=False,
-        force_lite_engine=True,
-        default_log_level="WARNING",
+        default_log_level=None,
         create_win64_zip=False,
     ),
 }
 
 MENU_TO_PROFILE: dict[str, str] = {spec.menu_number: key for key, spec in PROFILES.items()}
 
-# Mandatory across ALL 4 profiles (`personal`, `hr-demo`, `friend-full`, `friend-lite`) because
-# Cython `.pyd` binaries hide Python-level imports from PyInstaller's static bytecode analyzer!
+# Mandatory across ALL 4 profiles (`hardened-full`, `hardened-lite`, `eval-sandbox`, `standard-full`)
+# because Cython `.pyd` binaries hide Python-level imports from PyInstaller's static bytecode analyzer.
 COMMON_HIDDEN_IMPORTS: list[str] = [
     "win32gui",
     "win32con",
@@ -187,7 +195,7 @@ COMMON_HIDDEN_IMPORTS: list[str] = [
     "collections",
 ]
 
-# Required for all live combat / whitelist profiles (`personal`, `friend-full`, `friend-lite`)
+# Required for live computer-vision profiles (`hardened-full`, `hardened-lite`, `standard-full`)
 LIVE_COMBAT_HIDDEN_IMPORTS: list[str] = [
     "ultralytics",
     "rapidocr_onnxruntime",
@@ -511,7 +519,8 @@ def _preflight_check(
 ) -> str | None:
     print(f"[STEP 1/6] Running preflight checks for profile '{spec.key}'...")
 
-    for pkg in ("Cython", "PyInstaller", "setuptools"):
+    req_pkgs = ("Cython", "PyInstaller", "setuptools") if spec.compile_cython else ("PyInstaller", "setuptools")
+    for pkg in req_pkgs:
         try:
             __import__(pkg)
         except ImportError as exc:
@@ -520,7 +529,7 @@ def _preflight_check(
             ) from exc
 
     if not modules:
-        raise RuntimeError("No compilable package modules discovered under src/onmyoji_helper/!")
+        raise RuntimeError("No package modules discovered under src/onmyoji_helper/!")
 
     if not os.path.isfile(os.path.join(project_root, BOOTSTRAP_FILE)):
         raise FileNotFoundError(f"Bootstrap entrypoint missing: {BOOTSTRAP_FILE}")
@@ -546,8 +555,10 @@ def _preflight_check(
                 f"'{spec.key}' will rely on zero-VRAM rule fallback unless weights are added later."
             )
 
+    mode_label = "Cython .pyd native compilation" if spec.compile_cython else "standard Python freeze (no Cython)"
     print(
-        f"   [OK] Preflight passed ({len(modules)} layered modules, target: dist/{spec.output_folder_name})"
+        f"   [OK] Preflight passed ({len(modules)} layered modules, mode: {mode_label}, "
+        f"target: dist/{spec.output_folder_name})"
     )
     return discovered_gguf
 
@@ -609,6 +620,28 @@ def _compile_all_modules(
     return staged_results
 
 
+def _stage_standard_package(
+    src_root: str,
+    stage_dir: str,
+    module_count: int,
+) -> None:
+    """Stages standard unencrypted Python package sources directly for PyInstaller freezing."""
+    print(
+        f"\n[STEP 2/6] Staging {module_count} standard unencrypted Python modules "
+        "(Cython compilation skipped for standard-full)..."
+    )
+    os.makedirs(stage_dir, exist_ok=True)
+    src_pkg = os.path.join(src_root, PACKAGE_NAME)
+    dst_pkg = os.path.join(stage_dir, PACKAGE_NAME)
+    _remove_path_safe(dst_pkg)
+    shutil.copytree(
+        src_pkg,
+        dst_pkg,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.pyd", "*.c"),
+    )
+    print(f"   [OK] Staged standard package tree at: {dst_pkg}")
+
+
 def build_pyinstaller_command(
     project_root: str,
     stage_dir: str,
@@ -618,9 +651,10 @@ def build_pyinstaller_command(
     staged_pyds: list[tuple[str, str, str]],
     packages: list[str],
     spec: BuildProfileSpec,
+    modules: list[tuple[str, str, str]] | None = None,
     has_llama_cpp: bool | None = None,
 ) -> list[str]:
-    """Constructs the complete PyInstaller CLI command with explicit `.pyd`-hidden dependencies."""
+    """Constructs the complete PyInstaller CLI command with explicit profile dependencies."""
     llama_installed = _is_module_available("llama_cpp") if has_llama_cpp is None else has_llama_cpp
 
     cmd: list[str] = [
@@ -649,9 +683,13 @@ def build_pyinstaller_command(
     for dotted_pkg in packages:
         cmd.append(f"--hidden-import={dotted_pkg}")
 
-    for dotted_mod, rel_dir_posix, pyd_path in staged_pyds:
-        cmd.append(f"--add-binary={pyd_path};{rel_dir_posix}")
-        cmd.append(f"--hidden-import={dotted_mod}")
+    if spec.compile_cython:
+        for dotted_mod, rel_dir_posix, pyd_path in staged_pyds:
+            cmd.append(f"--add-binary={pyd_path};{rel_dir_posix}")
+            cmd.append(f"--hidden-import={dotted_mod}")
+    elif modules:
+        for dotted_mod, _, _ in modules:
+            cmd.append(f"--hidden-import={dotted_mod}")
 
     # 1. Mandatory hidden imports & pywin32 DLLs across ALL 4 profiles
     for dep in COMMON_HIDDEN_IMPORTS:
@@ -693,6 +731,7 @@ def _run_pyinstaller(
     work_dir: str,
     dist_dir: str,
     staged_pyds: list[tuple[str, str, str]],
+    modules: list[tuple[str, str, str]],
     packages: list[str],
     spec: BuildProfileSpec,
 ) -> str:
@@ -714,6 +753,7 @@ def _run_pyinstaller(
         staged_pyds=staged_pyds,
         packages=packages,
         spec=spec,
+        modules=modules,
     )
 
     res = subprocess.run(cmd, cwd=stage_dir)
@@ -807,14 +847,14 @@ def _copy_profile_assets(
             f"(only {CONTENTS_DIR_NAME}/.env.example included)."
         )
 
-    # 5. HR Demo zero-argument startup marker (`data/demo_default.flag`)
+    # 5. Offline Evaluation Sandbox zero-argument startup marker (`data/demo_default.flag`)
     flag_path = os.path.join(data_dir, DEMO_FLAG_FILE)
     if spec.write_demo_default_flag:
         with open(flag_path, "w", encoding="utf-8") as f:
             f.write("OFFLINE_DEMO_DEFAULT=1\n")
         print(
             f"   [OK] Created {CONTENTS_DIR_NAME}/{DEMO_FLAG_FILE} "
-            f"(double-clicking {APP_NAME}.exe launches Offline Demo directly)."
+            f"(double-clicking {APP_NAME}.exe launches Offline Evaluation Sandbox directly)."
         )
     else:
         _remove_path_safe(flag_path)
@@ -858,7 +898,7 @@ def _verify_release_integrity(
     spec: BuildProfileSpec,
     bundled_rel_gguf: str | None,
 ) -> None:
-    print("\n[STEP 6/6] Running post-build security, manifest, and zero-source-leak audit...")
+    print("\n[STEP 6/6] Running post-build security, manifest, and integrity audit...")
 
     exe_name = f"{APP_NAME}.exe"
     exe_path = os.path.join(output_app_dir, exe_name)
@@ -876,7 +916,9 @@ def _verify_release_integrity(
     if spec.require_uac_admin and b"requireAdministrator" not in exe_bytes:
         raise AssertionError(f"Missing requireAdministrator UAC manifest in: {exe_path}")
     if not spec.require_uac_admin and b"requireAdministrator" in exe_bytes:
-        raise AssertionError(f"HR Demo build must NOT require UAC Administrator elevation: {exe_path}")
+        raise AssertionError(
+            f"Evaluation Sandbox build must NOT require UAC Administrator elevation: {exe_path}"
+        )
 
     # 2. Verify root directory cleanliness (`['OnmyojiHelper.exe', 'data']` only)
     root_entries = sorted(os.listdir(output_app_dir))
@@ -884,32 +926,35 @@ def _verify_release_integrity(
     if root_entries != expected_root:
         raise AssertionError(f"Unexpected root directory layout: expected={expected_root}, got={root_entries}")
 
-    # 3. Verify zero `.py` source files and 100% `.pyd` module coverage
-    leaked_py_files: list[str] = []
-    for check_dir in (output_app_dir, data_dir):
-        for fname in os.listdir(check_dir):
-            full_p = os.path.join(check_dir, fname)
-            if os.path.isfile(full_p) and fname.endswith(".py"):
-                leaked_py_files.append(full_p)
-
-    found_dotted_pyds: set[str] = set()
-    if os.path.isdir(pkg_out_dir):
-        for r_dir, _, fnames in os.walk(pkg_out_dir):
-            rel_pkg = os.path.relpath(r_dir, data_dir).replace(os.sep, ".")
-            for fname in fnames:
-                if fname.endswith(".py"):
-                    leaked_py_files.append(os.path.join(r_dir, fname))
-                elif fname.endswith(".pyd"):
-                    stem = fname.split(".")[0]
-                    found_dotted_pyds.add(f"{rel_pkg}.{stem}")
-
-    if leaked_py_files:
-        raise AssertionError(f"Leaked .py source files detected in output bundle: {leaked_py_files}")
-
+    # 3. Verify zero `.py` source files and 100% `.pyd` coverage on Cython-hardened profiles
     expected_dotted = {item[0] for item in expected_modules}
-    missing_pyds = sorted(expected_dotted - found_dotted_pyds)
-    if missing_pyds:
-        raise AssertionError(f"Missing compiled .pyd modules in {CONTENTS_DIR_NAME}/{PACKAGE_NAME}/: {missing_pyds}")
+    found_dotted_pyds: set[str] = set()
+    if spec.compile_cython:
+        leaked_py_files: list[str] = []
+        for check_dir in (output_app_dir, data_dir):
+            for fname in os.listdir(check_dir):
+                full_p = os.path.join(check_dir, fname)
+                if os.path.isfile(full_p) and fname.endswith(".py"):
+                    leaked_py_files.append(full_p)
+
+        if os.path.isdir(pkg_out_dir):
+            for r_dir, _, fnames in os.walk(pkg_out_dir):
+                rel_pkg = os.path.relpath(r_dir, data_dir).replace(os.sep, ".")
+                for fname in fnames:
+                    if fname.endswith(".py"):
+                        leaked_py_files.append(os.path.join(r_dir, fname))
+                    elif fname.endswith(".pyd"):
+                        stem = fname.split(".")[0]
+                        found_dotted_pyds.add(f"{rel_pkg}.{stem}")
+
+        if leaked_py_files:
+            raise AssertionError(f"Leaked .py source files detected in hardened bundle: {leaked_py_files}")
+
+        missing_pyds = sorted(expected_dotted - found_dotted_pyds)
+        if missing_pyds:
+            raise AssertionError(
+                f"Missing compiled .pyd modules in {CONTENTS_DIR_NAME}/{PACKAGE_NAME}/: {missing_pyds}"
+            )
 
     # 4. Verify credential & flag rules
     data_dotenv = os.path.join(data_dir, ".env")
@@ -918,7 +963,7 @@ def _verify_release_integrity(
             raise AssertionError(f"Expected packaged .env missing: {data_dotenv}")
         packaged_kv = _parse_simple_dotenv(data_dotenv)
         if spec.force_lite_engine and packaged_kv.get("FORCE_LITE_ENGINE") != "1":
-            raise AssertionError("FORCE_LITE_ENGINE=1 missing from friend-lite packaged data/.env")
+            raise AssertionError("FORCE_LITE_ENGINE=1 missing from hardened-lite packaged data/.env")
         if spec.default_log_level and packaged_kv.get("ONMYOJI_LOG_LEVEL") != spec.default_log_level:
             raise AssertionError(f"ONMYOJI_LOG_LEVEL={spec.default_log_level} missing from packaged data/.env")
         if bundled_rel_gguf and packaged_kv.get("LOCAL_LLM_MODEL_PATH") != bundled_rel_gguf:
@@ -928,7 +973,7 @@ def _verify_release_integrity(
             raise AssertionError("CRITICAL: Private .env leaked into credential-free build!")
 
     if spec.write_demo_default_flag and not os.path.isfile(os.path.join(data_dir, DEMO_FLAG_FILE)):
-        raise AssertionError(f"Missing {DEMO_FLAG_FILE} in HR Demo build!")
+        raise AssertionError(f"Missing {DEMO_FLAG_FILE} in Offline Evaluation Sandbox build!")
 
     if bundled_rel_gguf:
         abs_bundled_gguf = os.path.join(output_app_dir, bundled_rel_gguf.replace("/", os.sep))
@@ -951,8 +996,11 @@ def _verify_release_integrity(
     if not pywintypes_dlls:
         raise AssertionError(f"CRITICAL: pywintypes*.dll missing from bundled {CONTENTS_DIR_NAME}/ directory!")
 
-    # 6. Execute live `.exe --smoke-check` subprocess before allowing `.zip` packaging!
-    print(f"   [OK] Verified bundled pywin32 binaries ({os.path.basename(win32gui_binaries[0])}, {os.path.basename(pywintypes_dlls[0])})")
+    # 6. Execute live `.exe --smoke-check` subprocess before allowing `.zip` packaging
+    print(
+        f"   [OK] Verified bundled pywin32 binaries "
+        f"({os.path.basename(win32gui_binaries[0])}, {os.path.basename(pywintypes_dlls[0])})"
+    )
     print(f"   [SMOKE] Launching {exe_name} --smoke-check to verify zero-crash startup...")
     smoke_env = dict(os.environ)
     smoke_env["__COMPAT_LAYER"] = "RunAsInvoker"
@@ -975,13 +1023,40 @@ def _verify_release_integrity(
         )
     print(f"   [OK] {exe_name} --smoke-check exited cleanly with code 0!")
 
+    # 7. Verify zero log directories or .log files were created by the frozen executable
+    leaked_logs: list[str] = []
+    for r_dir, dirnames, fnames in os.walk(output_app_dir):
+        for dname in dirnames:
+            if dname.lower() == "logs":
+                leaked_logs.append(os.path.join(r_dir, dname))
+        for fn in fnames:
+            if fn.lower().endswith(".log"):
+                leaked_logs.append(os.path.join(r_dir, fn))
+    if leaked_logs:
+        raise AssertionError(
+            f"Frozen {exe_name} unexpectedly created log artifacts during smoke check: {leaked_logs}"
+        )
+
+    post_smoke_root = sorted(os.listdir(output_app_dir))
+    if post_smoke_root != expected_root:
+        raise AssertionError(
+            f"Post-smoke root layout dirty: expected={expected_root}, got={post_smoke_root}"
+        )
+    print("   [OK] Zero-log frozen policy verified (no logs/ folder or *.log files created)")
+
     total_bytes = sum(
         os.path.getsize(os.path.join(r, fn))
         for r, _, fns in os.walk(output_app_dir)
         for fn in fns
     )
     print(f"   [OK] Clean root layout verified: {root_entries}")
-    print(f"   [OK] Native .pyd coverage verified: {len(found_dotted_pyds)}/{len(expected_dotted)} (0 .py leaks)")
+    if spec.compile_cython:
+        print(
+            f"   [OK] Native .pyd coverage verified: "
+            f"{len(found_dotted_pyds)}/{len(expected_dotted)} (0 .py leaks)"
+        )
+    else:
+        print("   [OK] Standard Python PYZ bundle verified (Cython skipped by profile policy)")
     print(f"   [OK] Total bundle directory size: {total_bytes / (1024 * 1024):.1f} MB")
 
 
@@ -989,18 +1064,18 @@ def _prompt_interactive_profile() -> str:
     print("============================================================================")
     print("  Onmyoji Tactical Helper - Standalone Release Packaging Menu")
     print("============================================================================")
-    print("  [1] Personal Full Edition       -> dist/OnmyojiHelper_Personal")
-    print("      (33 .pyd + local .env + best.pt + local .gguf if available)")
-    print("  [2] HR / Recruiter Demo Edition -> dist/OnmyojiHelper_HR_Demo + Win64.zip")
-    print("      (33 .pyd + ZERO .env + auto-launches Offline Demo without CLI args)")
-    print("  [3] Friend Full Edition (CUDA)  -> dist/OnmyojiHelper_Friend_Full")
-    print("      (Hardened .pyd + WARNING log + whitelist .env + bundled local .gguf)")
-    print("  [4] Friend Lite Edition (No GPU)-> dist/OnmyojiHelper_Friend_Lite")
-    print("      (Hardened .pyd + whitelist .env + excludes llama_cpp + FORCE_LITE_ENGINE=1)")
+    print("  [1] Hardened Full Edition (with Local LLM)")
+    print("      -> dist/OnmyojiHelper_Hardened_Full (Cython .pyd + .env + best.pt + .gguf)")
+    print("  [2] Hardened Lite Edition (No LLM)")
+    print("      -> dist/OnmyojiHelper_Hardened_Lite (Cython .pyd + .env + best.pt + Rule Tier)")
+    print("  [3] Offline Evaluation Sandbox")
+    print("      -> dist/OnmyojiHelper_Evaluation_Sandbox + Win64.zip (Zero .env, No UAC)")
+    print("  [4] Standard Full Edition (Unencrypted + Local LLM)")
+    print("      -> dist/OnmyojiHelper_Standard_Full (Standard Python + .env + best.pt + .gguf)")
     print("============================================================================")
-    choice = input("Select edition [1-4, press Enter for default 2 (hr-demo)]: ").strip()
+    choice = input("Select edition [1-4, press Enter for default 3 (eval-sandbox)]: ").strip()
     if not choice:
-        return "hr-demo"
+        return "eval-sandbox"
     if choice in MENU_TO_PROFILE:
         return MENU_TO_PROFILE[choice]
     low = choice.lower()
@@ -1021,18 +1096,18 @@ def resolve_profile_spec(args: argparse.Namespace, is_tty: bool | None = None) -
 
     # Legacy CLI flag compatibility (`--include-local-env` / `--full`)
     if args.include_local_env and args.full:
-        return PROFILES["personal"]
+        return PROFILES["hardened-full"]
     if args.include_local_env and not args.full:
-        return PROFILES["friend-lite"]
+        return PROFILES["hardened-lite"]
     if args.full and not args.include_local_env:
-        return PROFILES["friend-full"]
+        return PROFILES["standard-full"]
 
     tty = bool(sys.stdin and sys.stdin.isatty()) if is_tty is None else is_tty
     if tty and not args.dry_run:
         chosen_key = _prompt_interactive_profile()
         return PROFILES[chosen_key]
 
-    return PROFILES["hr-demo"]
+    return PROFILES["eval-sandbox"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1043,7 +1118,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--profile",
         choices=[*PROFILES.keys(), *MENU_TO_PROFILE.keys()],
         default=None,
-        help="Target release edition: personal | hr-demo | friend-full | friend-lite (or 1..4).",
+        help="Target release edition: hardened-full | hardened-lite | eval-sandbox | standard-full (or 1..4).",
     )
     parser.add_argument(
         "--workers",
@@ -1097,19 +1172,29 @@ def main(argv: list[str] | None = None) -> None:
         _remove_path_safe(stage_dir)
         _remove_path_safe(work_dir)
 
-        staged_pyds = _compile_all_modules(
-            modules=modules,
-            packages=packages,
-            cython_tmp_root=cython_tmp_root,
-            stage_dir=stage_dir,
-            max_workers=args.workers,
-        )
+        staged_pyds: list[tuple[str, str, str]] = []
+        if spec.compile_cython:
+            staged_pyds = _compile_all_modules(
+                modules=modules,
+                packages=packages,
+                cython_tmp_root=cython_tmp_root,
+                stage_dir=stage_dir,
+                max_workers=args.workers,
+            )
+        else:
+            _stage_standard_package(
+                src_root=src_root,
+                stage_dir=stage_dir,
+                module_count=len(modules),
+            )
+
         output_app_dir = _run_pyinstaller(
             project_root=project_root,
             stage_dir=stage_dir,
             work_dir=work_dir,
             dist_dir=dist_dir,
             staged_pyds=staged_pyds,
+            modules=modules,
             packages=packages,
             spec=spec,
         )
@@ -1129,7 +1214,7 @@ def main(argv: list[str] | None = None) -> None:
 
         if spec.create_win64_zip and spec.zip_filename:
             zip_created_path = os.path.join(dist_dir, spec.zip_filename)
-            print(f"\n[ARCHIVE] Compressing HR Demo bundle -> {zip_created_path} ...")
+            print(f"\n[ARCHIVE] Compressing Offline Evaluation Sandbox -> {zip_created_path} ...")
             zip_mb = _create_zip_archive(output_app_dir, zip_created_path)
             print(f"   [OK] Created portable archive: {zip_created_path} ({zip_mb:.1f} MB)")
     finally:

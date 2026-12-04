@@ -99,10 +99,10 @@ class ModeController:
     def _async_switch_mode(self, old_mode: str, new_mode: str, epoch: int) -> None:
         saved: tuple[tk.Tk, list[str], list[str], int] | None = None
         try:
-            # Case 1: Leaving Yellow/Red -> Green (close floating HUDs, keep models warm for next switch)
+            # Case 1: Leaving Yellow/Red -> Green (close floating HUDs and release local LLM/YOLO memory)
             if new_mode == self.MODE_GREEN and old_mode in (self.MODE_YELLOW, self.MODE_RED):
                 if self.tactical_mgr and hasattr(self.tactical_mgr, "close_ui_sync"):
-                    self.tactical_mgr.close_ui_sync(unload_models=False)
+                    self.tactical_mgr.close_ui_sync(unload_models=True)
 
             with self._lock:
                 if epoch != self._transition_epoch:

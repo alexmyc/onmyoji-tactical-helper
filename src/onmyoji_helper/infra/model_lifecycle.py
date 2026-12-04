@@ -1,29 +1,29 @@
-"""Thread-Safe AI Model Lifecycle & CUDA Memory Manager for Onmyoji Tactical Helper.
+"""Thread-Safe AI Model Lifecycle & CUDA/RAM Memory Manager for Onmyoji Tactical Helper.
 
 Isolates YOLOv8 and Gemma-4 GGUF initialization, thread-pool capping, `torch.no_grad()`
-inference, and deterministic VRAM reclamation (`empty_cache` + `ipc_collect`).
+inference, epoch-guarded unload safety, and deterministic RAM/VRAM reclamation
+(`Llama.close()` + `gc.collect()` + `torch.cuda.empty_cache()` + Windows working-set trim).
 """
 
 import gc
 import logging
 import os
 import threading
-import time
 from typing import Any
 
 import numpy as np
 
-from onmyoji_helper.decision.llm_engine import TacticalEngine
+from onmyoji_helper.decision.llm_engine import TacticalEngine, trim_process_memory
 from onmyoji_helper.infra.paths import resolve_asset_path
 
 logger = logging.getLogger("OnmyojiHelper")
 
 
 class ModelLifecycleManager:
-    """Manages lazy loading, thread-safe inference, and VRAM cleanup for YOLO and LLM models."""
+    """Manages lazy loading, thread-safe inference, and deterministic RAM/VRAM cleanup."""
 
     def __init__(self, yolo_filename: str = "best.pt") -> None:
-        """Initializes model holders and independent YOLO / LLM locks."""
+        """Initializes model holders, independent YOLO / LLM locks, and epoch guard."""
         self.yolo_filename: str = yolo_filename
         self.yolo_model: Any = None
         self.tactical_engine: TacticalEngine | None = None
@@ -31,17 +31,26 @@ class ModelLifecycleManager:
 
         self.yolo_lock: threading.Lock = threading.Lock()
         self.llm_lock: threading.Lock = threading.Lock()
+        self._state_lock: threading.Lock = threading.Lock()
         self._warmup_started: bool = False
+        self._lifecycle_epoch: int = 0
+
+    def get_epoch(self) -> int:
+        """Returns the current monotonic model-lifecycle generation counter."""
+        with self._state_lock:
+            return self._lifecycle_epoch
 
     def has_active_gpu_llm(self) -> bool:
         """Returns True if local Gemma-4 GGUF is loaded and active."""
-        return bool(self.tactical_engine is not None and self.tactical_engine.llm is not None)
+        engine = self.tactical_engine
+        return bool(engine is not None and engine.llm is not None)
 
     def warmup_in_background(self) -> None:
-        """Asynchronously pre-loads YOLOv8 (with 1x dummy kernel warmup) & TacticalEngine at startup."""
-        if self._warmup_started:
-            return
-        self._warmup_started = True
+        """Asynchronously pre-loads YOLOv8 (with 1x dummy kernel warmup) & TacticalEngine."""
+        with self._state_lock:
+            if self._warmup_started:
+                return
+            self._warmup_started = True
 
         def _warmup_worker() -> None:
             try:
@@ -49,8 +58,13 @@ class ModelLifecycleManager:
                 if ok and self.yolo_model is not None:
                     dummy = np.zeros((64, 64, 3), dtype=np.uint8)
                     self.predict_yolo(dummy)
-                    logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 + TacticalEngine 已就緒，切換黃/紅燈可秒開)。")
+                    logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 + TacticalEngine 已就緒)。")
+                elif not ok:
+                    with self._state_lock:
+                        self._warmup_started = False
             except Exception as exc:
+                with self._state_lock:
+                    self._warmup_started = False
                 logger.debug(f"[ModelLifecycle] Background warmup skipped: {exc}")
 
         threading.Thread(
@@ -67,6 +81,9 @@ class ModelLifecycleManager:
         """
         if callable(should_abort_fn) and should_abort_fn():
             return False
+
+        with self._state_lock:
+            self._lifecycle_epoch += 1
 
         with self.yolo_lock:
             if callable(should_abort_fn) and should_abort_fn():
@@ -85,12 +102,31 @@ class ModelLifecycleManager:
                     self.yolo_imgsz = 480
                 from ultralytics import YOLO
 
-                self.yolo_model = YOLO(model_path)
+                loaded_yolo = YOLO(model_path)
+                if callable(should_abort_fn) and should_abort_fn():
+                    try:
+                        if hasattr(loaded_yolo, "model"):
+                            del loaded_yolo.model
+                        del loaded_yolo
+                    except Exception:
+                        pass
+                    self.purge_cuda_cache()
+                    return False
+                self.yolo_model = loaded_yolo
 
         with self.llm_lock:
             if self.tactical_engine is None:
-                if not (callable(should_abort_fn) and should_abort_fn()):
-                    self.tactical_engine = TacticalEngine()
+                if callable(should_abort_fn) and should_abort_fn():
+                    return False
+                loaded_engine = TacticalEngine()
+                if callable(should_abort_fn) and should_abort_fn():
+                    try:
+                        loaded_engine.release()
+                    except Exception:
+                        pass
+                    self.purge_cuda_cache()
+                    return False
+                self.tactical_engine = loaded_engine
 
         return True
 
@@ -139,25 +175,81 @@ class ModelLifecycleManager:
             logger.debug(f"[ModelLifecycle] CUDA cache purge skipped: {exc}")
         gc.collect()
 
-    def unload_all(self) -> None:
-        """Releases both YOLO and Gemma-4 models and reclaims CUDA VRAM."""
-        with self.yolo_lock, self.llm_lock:
-            if self.tactical_engine is not None:
-                try:
-                    self.tactical_engine.release()
-                except Exception as exc:
-                    logger.debug(f"[ModelLifecycle] TacticalEngine release note: {exc}")
-                self.tactical_engine = None
+    def unload_llm(self, expected_epoch: int | None = None) -> bool:
+        """Releases the local GGUF LLM engine (`Llama.close()`) and reclaims RAM/VRAM.
 
-            if self.yolo_model is not None:
-                try:
-                    if hasattr(self.yolo_model, "model"):
-                        del self.yolo_model.model
-                    del self.yolo_model
-                except Exception as exc:
-                    logger.debug(f"[ModelLifecycle] YOLO unload note: {exc}")
-                self.yolo_model = None
+        Args:
+            expected_epoch: Optional generation guard; if a newer match already incremented
+                `_lifecycle_epoch`, unloading is safely aborted to avoid tearing down active models.
+
+        Returns:
+            True if a loaded `TacticalEngine` was released, False otherwise.
+        """
+        with self.llm_lock:
+            with self._state_lock:
+                if expected_epoch is not None and self._lifecycle_epoch != expected_epoch:
+                    return False
+                self._warmup_started = False
+
+            engine = self.tactical_engine
+            self.tactical_engine = None
+            if engine is None:
+                return False
+
+            try:
+                engine.release()
+            except Exception as exc:
+                logger.debug(f"[ModelLifecycle] TacticalEngine release note: {exc}")
+            del engine
 
             self.purge_cuda_cache()
             gc.collect()
-            time.sleep(0.25)
+            trim_process_memory()
+            logger.info("🧹 [ModelLifecycle] 已徹底釋放本地 LLM 記憶體與顯存資源。")
+            return True
+
+    def unload_all(self, expected_epoch: int | None = None) -> bool:
+        """Releases both local Gemma-4 GGUF LLM and YOLOv8 models and reclaims RAM/VRAM.
+
+        Args:
+            expected_epoch: Optional generation guard; if a newer match already started loading,
+                unloading is safely skipped.
+
+        Returns:
+            True if at least one loaded model was released, False otherwise.
+        """
+        with self.yolo_lock, self.llm_lock:
+            with self._state_lock:
+                if expected_epoch is not None and self._lifecycle_epoch != expected_epoch:
+                    return False
+                self._warmup_started = False
+
+            released_any = False
+
+            engine = self.tactical_engine
+            self.tactical_engine = None
+            if engine is not None:
+                released_any = True
+                try:
+                    engine.release()
+                except Exception as exc:
+                    logger.debug(f"[ModelLifecycle] TacticalEngine release note: {exc}")
+                del engine
+
+            yolo = self.yolo_model
+            self.yolo_model = None
+            if yolo is not None:
+                released_any = True
+                try:
+                    if hasattr(yolo, "model"):
+                        del yolo.model
+                    del yolo
+                except Exception as exc:
+                    logger.debug(f"[ModelLifecycle] YOLO unload note: {exc}")
+
+            if released_any:
+                self.purge_cuda_cache()
+                gc.collect()
+                trim_process_memory()
+                logger.info("🧹 [ModelLifecycle] 對局結束，已徹底釋放本地 LLM 與 YOLO 記憶體／顯存資源。")
+            return released_any

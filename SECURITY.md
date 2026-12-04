@@ -1,31 +1,34 @@
 # Security Policy & Credential Isolation Governance
 
-This document defines the security architecture, credential-isolation controls, privilege boundaries, and vulnerability-reporting guidelines for **Onmyoji Tactical Helper**, aligned with **ISO/IEC 27001** (Information Security Management Controls) and **OWASP Desktop Application Security** best practices.
+This document defines the security architecture, credential-isolation controls, runtime zero-log guarantees, privilege boundaries, and vulnerability-reporting guidelines for **Onmyoji Tactical Helper**, aligned with **ISO/IEC 27001** (Information Security Management Controls) and **OWASP Desktop Application Security** best practices.
 
 ---
 
 ## 1. Supported Versions
 
 | Release Track | Version | Security & Dependency Updates |
-| :--- | :---: | :---: |
+| :--- | :---: | :--- |
 | **Gold Master Release** | `v1.0.x` | Supported (`main` branch & `v1.0.0` tag) |
 | **Legacy Monolithic Pre-1.0** | `< 1.0.0` | Unsupported (superseded by the 7-layer modular architecture) |
 
 ---
 
-## 2. Dual-Track Credential & Data Isolation (`ISO/IEC 27001` A.8.11 / A.8.12)
+## 2. Dual-Track Credential, Log & Data Isolation (`ISO/IEC 27001` A.8.11 / A.8.12)
 
-To allow frictionless technical evaluation without risking accidental exposure of private data sources or endpoint URLs, the system enforces strict **Dual-Track Isolation** across source control, runtime initialization, and binary distribution:
+To enable frictionless technical evaluation without risking accidental exposure of private data sources, endpoint URLs, or local diagnostic artifacts, the system enforces strict **Dual-Track Isolation** across source control, runtime initialization, and binary distribution:
 
-1. **Zero Tracked Secrets in Source Control**:
-   - Local `.env` files, neural model weight binaries (`*.pt`, `*.gguf`), runtime logs (`logs/`), and build artifacts (`dist/`, `build/`) are strictly excluded via `.gitignore`.
+1. **Zero Tracked Secrets or Model Binaries in Source Control**:
+   - Local `.env` files, neural model weight binaries (`*.pt`, `*.gguf`), runtime logs (`logs/`), and build artifacts (`dist/`, `build/`, `*.zip`) are strictly excluded via `.gitignore`.
    - Only the sanitized configuration template ([.env.example](.env.example)), containing empty keys, is tracked in Git.
-2. **Credential-Free Default & HR Demo Packaging (`build_release.py`)**:
-   - Running `python build_release.py` (default non-interactive mode or `--profile hr-demo`) bundles `.env.example` only, writes `data/demo_default.flag`, and **never** copies a local `.env` into `dist/OnmyojiHelper_HR_Demo/data/` or `OnmyojiHelper_HR_Demo_Win64.zip`.
-   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated private profile (`--profile personal | friend-full | friend-lite`), enforced by an automated post-build hygiene audit (`0` `.py` source files, `33/33` native `.pyd` binaries, credential-policy check, and `OnmyojiHelper.exe --smoke-check` verification) before completion.
-3. **Public Sandbox Fallback (`--demo` & Zero-Config Startup)**:
+2. **Credential-Free Default & Evaluation Sandbox Packaging (`build_release.py`)**:
+   - Running `python build_release.py` (default non-interactive mode or `--profile eval-sandbox`) bundles `.env.example` only, writes `data/demo_default.flag`, omits UAC elevation, and **never** copies a local `.env` into `dist/OnmyojiHelper_Evaluation_Sandbox/data/` or `OnmyojiHelper_Evaluation_Sandbox_Win64.zip`.
+   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated local profile (`--profile hardened-full | hardened-lite | standard-full`), enforced by an automated post-build audit verifying root layout cleanliness, credential-policy compliance, `34/34` native `.pyd` binaries with `0` `.py` source files on hardened builds, live `OnmyojiHelper.exe --smoke-check` execution, and zero generated log files.
+3. **Frozen Executable Zero-Log Runtime Policy (`infra/logger_setup.py`)**:
+   - Packaged frozen `.exe` builds (`getattr(sys, "frozen", False) == True`) disable rotating disk file logging completely by default (`logging.NullHandler` fallback when `sys.stdout is None`), ensuring zero `logs/` directories or `*.log` files are written during evaluation or normal execution unless an operator explicitly sets `ONMYOJI_ENABLE_FILE_LOG=1`.
+   - Step 6 of `build_release.py` automatically asserts zero `logs/` or `*.log` artifacts remain after running `OnmyojiHelper.exe --smoke-check`.
+4. **Public Sandbox Fallback (`--demo` & Zero-Config Startup)**:
    - When `.env` is absent or `--demo` is supplied, `EnvLoader`, `AuthService`, and `SheetsSyncStore` bypass all external network requests and Windows UAC elevation prompts, operating 100% offline against the built-in sample dataset (`src/onmyoji_helper/domain/public_demo_data.py`).
-4. **Local Cache Obfuscation**:
+5. **Local Cache Obfuscation**:
    - When Private Cloud Sync is explicitly configured via an untracked `.env`, synchronized playbook tables are stored under `%LOCALAPPDATA%` using vectorized NumPy XOR obfuscation rather than plaintext temp files in the repository workspace.
 
 ---
@@ -33,7 +36,7 @@ To allow frictionless technical evaluation without risking accidental exposure o
 ## 3. Process Privilege & Human-in-the-Loop Safety Controls
 
 1. **Conditional Principle of Least Privilege (Windows UAC / UIPI)**:
-   - Offline evaluation (`python run_app.py --demo`), Public Sandbox startups (without `.env`), and automated test suites (`pytest`) run as **standard unprivileged user processes** across Windows and Linux.
+   - Offline evaluation (`python run_app.py --demo` and `OnmyojiHelper_Evaluation_Sandbox`), Public Sandbox startups (without `.env`), and automated test suites (`pytest`) run as **standard unprivileged user processes** across Windows and Linux.
    - Windows Administrator elevation (`ShellExecuteW("runas")` / `requireAdministrator` manifest) is requested **exclusively** in live Windows private-track sessions where Windows User Interface Privilege Isolation (UIPI) otherwise blocks `BitBlt` or `SendInput` inspection of an elevated DirectX client.
 2. **Non-Intrusive Window Compositing (`WS_EX_NOACTIVATE`)**:
    - Yellow Mode (Primary Showcase) applies `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` to floating HUD overlays, guaranteeing zero input injection and zero foreground focus theft.
@@ -46,7 +49,7 @@ To allow frictionless technical evaluation without risking accidental exposure o
 
 ## 4. Responsible Use & Scope Boundary
 
-This project is engineered and published **strictly for educational, portfolio review, and desktop computer-vision research purposes** (exploring real-time edge-AI inference, 2D affine occlusion tracking, and mixed-DPI Win32 window compositing). It does not read or modify process memory, inject DLLs, intercept network packets, or bypass anti-cheat/access controls; all perception operates purely on standard OS desktop frame buffers. Users are solely responsible for adhering to the terms of service of any third-party software.
+This project is engineered and published **strictly for software engineering research, technical architecture review, and educational purposes** (exploring real-time edge-AI inference, 2D affine occlusion tracking, deterministic local LLM memory management, and mixed-DPI Win32 window compositing). It does not read or modify process memory, inject DLLs, intercept network packets, or bypass anti-cheat/access controls; all perception operates purely on standard OS desktop frame buffers. Users are solely responsible for adhering to the terms of service of any third-party software.
 
 ---
 
