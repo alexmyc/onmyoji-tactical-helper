@@ -1,17 +1,24 @@
-"""Reproducible Offline Latency Benchmark Suite for Onmyoji Tactical Helper.
+"""Reproducible Offline Latency & Edge-LLM Memory Benchmark Suite.
 
 Measures P50 / P95 / P99 / Mean execution latency (in milliseconds) across individual
 decision/vision/DPI stages as well as the full single-frame end-to-end pipeline
 (`1280x720 Synthetic Frame -> TurnDetector + SpatialTracker -> BattleContextBuilder
- -> TacticalEngine -> BattlePresenter -> 125% DPI CoordinateMapper`), writing structured
-output to `docs/BENCHMARKS.json`.
+ -> TacticalEngine -> BattlePresenter -> 125% DPI CoordinateMapper`), plus an optional
+multi-cycle local GGUF LLM load/unload RAM reclamation measurement (gracefully skipped
+when no local `.gguf` model or CUDA runtime is present). Writes structured JSON output
+to `docs/BENCHMARKS.json`.
 
 Usage:
     python scripts/run_benchmarks.py
+    python scripts/run_benchmarks.py --skip-llm-memory
 """
 
 from __future__ import annotations
 
+import argparse
+import ctypes
+import gc
+import importlib.util
 import json
 import math
 import os
@@ -38,10 +45,17 @@ from onmyoji_helper.automation.coordinate_mapper import (  # noqa: E402
 )
 from onmyoji_helper.decision.battle_context import BattleContextBuilder  # noqa: E402
 from onmyoji_helper.decision.draft_engine import build_database, get_recommendation  # noqa: E402
-from onmyoji_helper.decision.llm_engine import TacticalEngine  # noqa: E402
+from onmyoji_helper.decision.llm_engine import (  # noqa: E402
+    TacticalEngine,
+    evaluate_hardware_tier,
+    is_force_lite_engine,
+    resolve_configured_gguf_path,
+    trim_process_memory,
+)
 from onmyoji_helper.domain.models import CropOffset  # noqa: E402
 from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle  # noqa: E402
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
+from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager  # noqa: E402
 from onmyoji_helper.ui.battle_presenter import BattlePresenter  # noqa: E402
 from onmyoji_helper.vision.draft_ocr_scanner import get_downsampled_blur  # noqa: E402
 from onmyoji_helper.vision.spatial_tracker import StateParser  # noqa: E402
@@ -127,7 +141,135 @@ def _build_synthetic_turn_frame(detector: TurnDetector, w: int = 1280, h: int = 
     return frame
 
 
-def main() -> None:
+def _measure_win32_process_memory_mb() -> tuple[float, float]:
+    """Returns `(working_set_mb, private_commit_mb)` via 64-bit safe Win32 `psapi`."""
+    if sys.platform != "win32":
+        return 0.0, 0.0
+
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_ulong),
+            ("PageFaultCount", ctypes.c_ulong),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    counters = PROCESS_MEMORY_COUNTERS_EX()
+    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
+
+    kernel32 = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+    psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+
+    handle = kernel32.GetCurrentProcess()
+    if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        return 0.0, 0.0
+
+    mib = 1024.0 * 1024.0
+    return round(counters.WorkingSetSize / mib, 1), round(counters.PrivateUsage / mib, 1)
+
+
+def _benchmark_llm_memory_lifecycle(cycles: int = 2, skip: bool = False) -> dict[str, Any]:
+    """Measures multi-cycle local GGUF load and deterministic `unload_llm()` RAM reclamation.
+
+    Gracefully returns `{"status": "skipped", "reason": ...}` when no local `.gguf` file,
+    CUDA hardware tier, Win32 memory API, or `llama_cpp` package is available.
+    """
+    if skip:
+        return {"status": "skipped", "reason": "skipped via --skip-llm-memory"}
+    if sys.platform != "win32":
+        return {"status": "skipped", "reason": "Win32 psapi memory counters require Windows"}
+    if is_force_lite_engine():
+        return {"status": "skipped", "reason": "FORCE_LITE_ENGINE or FORCE_RULE_MODE is enabled"}
+
+    model_path = resolve_configured_gguf_path("gemma-4-E2B-it-Q4_K_M.gguf")
+    if not model_path or not os.path.isfile(model_path):
+        return {"status": "skipped", "reason": "no local .gguf model file present"}
+
+    _, allow_llm, _ = evaluate_hardware_tier()
+    if not allow_llm:
+        return {"status": "skipped", "reason": "CUDA hardware tier unavailable for local GGUF LLM"}
+    if importlib.util.find_spec("llama_cpp") is None:
+        return {"status": "skipped", "reason": "llama_cpp package is not installed"}
+
+    gc.collect()
+    trim_process_memory()
+    baseline_ws_mb, baseline_priv_mb = _measure_win32_process_memory_mb()
+
+    cycle_records: list[dict[str, float | int]] = []
+    for cycle_idx in range(1, max(1, cycles) + 1):
+        mgr = ModelLifecycleManager()
+        t0 = time.perf_counter()
+        engine = TacticalEngine(
+            model_filename=os.path.basename(model_path),
+            model_dir=os.path.dirname(model_path),
+        )
+        load_seconds = round(time.perf_counter() - t0, 3)
+        mgr.tactical_engine = engine
+        if engine.llm is None:
+            mgr.unload_llm()
+            return {"status": "skipped", "reason": "TacticalEngine initialized in rule-only fallback mode"}
+
+        loaded_ws_mb, loaded_priv_mb = _measure_win32_process_memory_mb()
+        t1 = time.perf_counter()
+        mgr.unload_llm()
+        unload_seconds = round(time.perf_counter() - t1, 3)
+        del engine
+        unloaded_ws_mb, unloaded_priv_mb = _measure_win32_process_memory_mb()
+
+        cycle_records.append(
+            {
+                "cycle": cycle_idx,
+                "load_seconds": load_seconds,
+                "unload_seconds": unload_seconds,
+                "loaded_working_set_mb": loaded_ws_mb,
+                "unloaded_working_set_mb": unloaded_ws_mb,
+                "reclaimed_working_set_mb": round(loaded_ws_mb - unloaded_ws_mb, 1),
+                "loaded_private_commit_mb": loaded_priv_mb,
+                "unloaded_private_commit_mb": unloaded_priv_mb,
+                "reclaimed_private_commit_mb": round(loaded_priv_mb - unloaded_priv_mb, 1),
+            }
+        )
+
+    return {
+        "status": "measured",
+        "model_file": os.path.basename(model_path),
+        "model_size_gb": round(os.path.getsize(model_path) / (1024.0 ** 3), 2),
+        "baseline_working_set_mb": baseline_ws_mb,
+        "baseline_private_commit_mb": baseline_priv_mb,
+        "cycles": cycle_records,
+    }
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run reproducible offline latency and optional local GGUF memory benchmarks."
+    )
+    parser.add_argument(
+        "--skip-llm-memory",
+        action="store_true",
+        help="Skip the optional local GGUF LLM load/unload RAM reclamation measurement.",
+    )
+    parser.add_argument(
+        "--llm-cycles",
+        type=int,
+        default=2,
+        help="Number of consecutive load/unload match cycles for the LLM memory benchmark (default: 2).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     cv2.setNumThreads(1)
     cv2.ocl.setUseOpenCL(False)
@@ -290,6 +432,11 @@ def main() -> None:
         tx, ty = opp_s["Slot 1"]["pos"]
         e2e_mapper.map_image_to_screen(1001, tx, ty, 1280, 720, crop=e2e_crop)
 
+    llm_memory_lifecycle = _benchmark_llm_memory_lifecycle(
+        cycles=args.llm_cycles,
+        skip=args.skip_llm_memory,
+    )
+
     results = {
         "metadata": {
             "python_version": platform.python_version(),
@@ -308,6 +455,7 @@ def main() -> None:
             "turn_detector_sobel_hsv_full_pass": _measure(bench_turn_detector_full, iterations=500),
             "e2e_synthetic_frame_to_hud": _measure(bench_e2e_frame_to_hud, iterations=500),
         },
+        "llm_memory_lifecycle": llm_memory_lifecycle,
     }
 
     out_path = PROJECT_ROOT / "docs" / "BENCHMARKS.json"
@@ -322,6 +470,27 @@ def main() -> None:
             f"| `{name}` | `{m['p50_ms']:.3f}` | `{m['p95_ms']:.3f}` | "
             f"`{m['p99_ms']:.3f}` | `{m['mean_ms']:.3f}` |"
         )
+
+    print("\nLLM Memory Lifecycle:")
+    if llm_memory_lifecycle.get("status") == "measured":
+        print(
+            f"- Model: `{llm_memory_lifecycle['model_file']}` "
+            f"({llm_memory_lifecycle['model_size_gb']:.2f} GB)"
+        )
+        print(
+            "| Cycle | Load (s) | Unload (s) | Loaded Private (MB) | Unloaded Private (MB) "
+            "| Reclaimed Private (MB) | Loaded WS (MB) | Unloaded WS (MB) |"
+        )
+        print("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+        for rec in llm_memory_lifecycle["cycles"]:
+            print(
+                f"| `{rec['cycle']}` | `{rec['load_seconds']:.3f}` | `{rec['unload_seconds']:.3f}` "
+                f"| `{rec['loaded_private_commit_mb']:.1f}` | `{rec['unloaded_private_commit_mb']:.1f}` "
+                f"| `{rec['reclaimed_private_commit_mb']:.1f}` | `{rec['loaded_working_set_mb']:.1f}` "
+                f"| `{rec['unloaded_working_set_mb']:.1f}` |"
+            )
+    else:
+        print(f"- Status: skipped ({llm_memory_lifecycle.get('reason', 'unavailable')})")
 
 
 if __name__ == "__main__":

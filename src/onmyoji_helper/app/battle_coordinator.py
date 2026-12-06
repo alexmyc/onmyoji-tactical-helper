@@ -12,6 +12,7 @@ import random
 import threading
 import time
 import tkinter as tk
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,21 @@ from onmyoji_helper.vision.spatial_tracker import StateParser
 from onmyoji_helper.vision.turn_detector import TurnDetector
 
 logger = logging.getLogger("OnmyojiHelper")
+
+
+@dataclass(frozen=True)
+class _TurnActionPlan:
+    """Resolved per-frame turn metadata, tactical payload, and effective skill/target selection."""
+
+    payload: dict[str, Any]
+    skill_states: dict[str, bool]
+    turn_key: tuple[bool, str | None]
+    active_shiki: str
+    chosen_skill: str
+    skill_scope: str
+    rec_slot: str | None
+    rec_name: str
+    target_is_enemy: bool
 
 
 class AITacticalManager:
@@ -586,6 +602,361 @@ class AITacticalManager:
             logger.debug(f"[BattleCoordinator] Foreground HWND lookup skipped: {exc}")
         return int(windows[0]._hWnd)
 
+    def _try_capture_fallback_draft_templates(
+        self,
+        screen_color: np.ndarray,
+        cur_my_draft: list[str],
+        from_five_picks_lock: bool,
+        is_my_turn: bool,
+        current_time: float,
+    ) -> None:
+        """Fallback avatar template capture right after 5-pick lock while still on the draft screen."""
+        if (
+            from_five_picks_lock
+            and not self.battle_has_started
+            and not self.action_bar_detector.has_locked_templates
+            and (current_time - self.session_start_time) <= 2.2
+            and not is_my_turn
+        ):
+            if self.action_bar_detector.capture_prep_templates(
+                screen_color, our_picks=cur_my_draft, lock_on_success=True
+            ):
+                logger.info(
+                    f"📸 [ActionBar] 已擷取並鎖定我方 5 隻式神頭像模板: {self.action_bar_detector.slot_to_shiki}"
+                )
+
+    @staticmethod
+    def _extract_yolo_boxes(results: Any) -> list[dict[str, Any]]:
+        """Converts raw Ultralytics YOLO box tensors into lightweight center-coordinate dicts."""
+        boxes_data: list[dict[str, Any]] = []
+        for box in results[0].boxes:
+            cls_id = int(box.cls[0])
+            xyxy = box.xyxy[0].cpu().numpy()
+            boxes_data.append(
+                {
+                    "cls": cls_id,
+                    "cx": float((xyxy[0] + xyxy[2]) / 2.0),
+                    "cy": float((xyxy[1] + xyxy[3]) / 2.0),
+                }
+            )
+        return boxes_data
+
+    def _handle_battle_entry_and_calibration(
+        self,
+        root_window: tk.Tk,
+        hwnd: int,
+        raw_opp_pts: list[tuple[float, float]],
+        raw_my_pts: list[tuple[float, float]],
+        screen_w: int,
+        screen_h: int,
+        is_my_turn: bool,
+        current_time: float,
+        from_five_picks_lock: bool,
+    ) -> str:
+        """Enforces the Actionable Turn-UI baseline gate and ally-turn drift recalibration.
+
+        Returns:
+            `"ready"` to continue parsing the current frame, `"continue"` to sleep and retry,
+            or `"break"` when the session timed out and was reset.
+        """
+        if not self.battle_has_started:
+            can_enter_provisional = not is_my_turn and self._should_open_provisional_before_my_turn(
+                raw_opp_pts, raw_my_pts, current_time, from_five_picks_lock
+            )
+            if not is_my_turn and not can_enter_provisional:
+                if (current_time - self.session_start_time) >= 90.0:
+                    self.reset_to_blank(root_window)
+                    return "break"
+                self._wake_event.wait(timeout=self.POLL_ENTRY_SETTLE)
+                self._wake_event.clear()
+                return "continue"
+
+            with self.models.yolo_lock:
+                self.parser.reset_baseline()
+            self.battle_has_started = True
+            self.has_calibrated_on_my_turn = bool(is_my_turn)
+            self.is_provisional_baseline = not bool(is_my_turn)
+            self.no_box_start_time = 0.0
+            if self.is_provisional_baseline:
+                logger.info(
+                    "⏳ [BattleLoop] 敵方先手行動中，啟用臨時追蹤基準（待首個我方回合技能欄就緒後強制重校準）。"
+                )
+            if self.auto_battle_enabled:
+                self.auto_executor.reset_for_match()
+                self.auto_executor.start_kill_switch_monitor(on_emergency_stop=self._handle_emergency_stop)
+                self.auto_executor.is_game_window_foreground(hwnd, allow_reclaim_from_self=True)
+            return "ready"
+
+        if is_my_turn and not self.has_calibrated_on_my_turn:
+            # Mandatory hard recalibration on the FIRST ally skill-bar turn after enemy-first provisional entry
+            with self.models.yolo_lock:
+                self.parser.reset_baseline()
+            self.has_calibrated_on_my_turn = True
+            self.is_provisional_baseline = False
+            logger.info(
+                "🎯 [BattleLoop] 首個我方回合技能欄已出現，已強制執行 reset_baseline() 重新鎖定標準敵我基準！"
+            )
+        elif is_my_turn and self.has_calibrated_on_my_turn:
+            self._recalibrate_opp_if_drifted_on_my_turn(raw_opp_pts, screen_w)
+            self._recalibrate_my_if_drifted_on_my_turn(raw_my_pts, screen_w, screen_h)
+
+        return "ready"
+
+    @staticmethod
+    def _apply_llm_skill_override(
+        payload: dict[str, Any],
+        skill_states: dict[str, bool],
+        locked_llm_skill: str | None,
+        active_slot: str | None,
+        rec_slot: str | None,
+        target_is_enemy: bool,
+        chosen_skill: str,
+        skill_scope: str,
+    ) -> tuple[str, str, str | None, bool]:
+        """Applies a validated LLM skill override and aligns target scope & camp polarity."""
+        if not (locked_llm_skill and bool(skill_states.get(locked_llm_skill.lower(), False))):
+            return chosen_skill, skill_scope, rec_slot, target_is_enemy
+
+        chosen_skill = locked_llm_skill
+        shiki_skills = payload.get("active_shikigami_skills") or {}
+        sk_info = shiki_skills.get(chosen_skill, {}) or shiki_skills.get(chosen_skill.lower(), {})
+        override_scope = str(sk_info.get("scope", "")).strip()
+        if override_scope:
+            skill_scope = override_scope
+            if "全體" in skill_scope or "群" in skill_scope:
+                is_ally_aoe = any(
+                    kw in skill_scope for kw in ("我方", "友方", "群輔", "治療", "拉條", "回火")
+                )
+                target_is_enemy = ("敵方" in skill_scope) or (not is_ally_aoe)
+            elif skill_scope == "自己":
+                target_is_enemy = False
+                rec_slot = active_slot
+            elif "我方" in skill_scope:
+                target_is_enemy = False
+            else:
+                target_is_enemy = True
+        return chosen_skill, skill_scope, rec_slot, target_is_enemy
+
+    def _sync_turn_and_resolve_action(
+        self,
+        screen_color: np.ndarray,
+        seq: int,
+        my_status: dict[str, dict[str, Any]],
+        opp_status: dict[str, dict[str, Any]],
+        is_my_turn: bool,
+        skill_states: dict[str, bool],
+        current_time: float,
+    ) -> _TurnActionPlan:
+        """Identifies the acting unit, synchronizes turn-edge state, and resolves skill/target action."""
+        active_slot: str | None = None
+        active_shiki: str = UNKNOWN_SHIKIGAMI
+        match_score: float = 0.0
+        if is_my_turn:
+            res_slot, matched_name, match_score = self.action_bar_detector.identify_active_turn(screen_color)
+            if res_slot:
+                active_slot = res_slot
+                with self._state_lock:
+                    active_shiki = self.my_slot_map.get(active_slot, matched_name)
+
+        current_turn_key = (is_my_turn, active_slot)
+        turn_key_changed = False
+        with self._state_lock:
+            if current_turn_key != self.last_turn_key:
+                turn_key_changed = True
+                self.last_turn_key = current_turn_key
+                self.latest_advice_text = ""
+                self.last_llm_time = 0.0
+                self._llm_override_slot = None
+                self._llm_override_skill = None
+                if is_my_turn:
+                    if active_slot:
+                        logger.info(
+                            f"🎯 [ActionBar] 行動條頭像比對成功：當前行動式神 = [{active_slot}] {active_shiki} "
+                            f"(相似度={match_score:.3f})"
+                        )
+                    else:
+                        logger.info(
+                            f"⚠️ [ActionBar] 行動條頭像未匹配高信心式神 (最高相似度={match_score:.3f}, "
+                            f"已存模板={len(self.action_bar_detector.prep_templates)}/5)"
+                        )
+                    self._turn_settle_delay = random.uniform(*self.POST_DECISION_BUFFER_RANGE)
+                    self._decision_ready_ts = 0.0 if self.models.has_active_gpu_llm() else current_time
+                else:
+                    self._decision_ready_ts = 0.0
+                    self.latest_auto_action_text = ""
+
+            locked_llm_slot = self._llm_override_slot
+            locked_llm_skill = self._llm_override_skill
+
+        # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
+        if turn_key_changed and is_my_turn:
+            self.turn_detector.invalidate_skill_mode()
+            skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
+
+        assert self.context_builder is not None
+        payload = self.context_builder.build_payload(
+            my_status,
+            opp_status,
+            is_my_turn=is_my_turn,
+            skill_states=skill_states,
+            locked_target_slot=locked_llm_slot,
+            active_slot=active_slot,
+            active_shiki_name=active_shiki,
+        )
+
+        rec_slot = payload.get("recommended_target_slot")
+        rec_name = str(payload.get("recommended_target_name", ""))
+        target_is_enemy = bool(payload.get("target_is_enemy", True))
+        chosen_skill = str(payload.get("chosen_skill", "S1"))
+        skill_scope = str(payload.get("skill_scope", "敵方單體"))
+
+        if is_my_turn:
+            chosen_skill, skill_scope, rec_slot, target_is_enemy = self._apply_llm_skill_override(
+                payload=payload,
+                skill_states=skill_states,
+                locked_llm_skill=locked_llm_skill,
+                active_slot=active_slot,
+                rec_slot=rec_slot,
+                target_is_enemy=target_is_enemy,
+                chosen_skill=chosen_skill,
+                skill_scope=skill_scope,
+            )
+
+        return _TurnActionPlan(
+            payload=payload,
+            skill_states=skill_states,
+            turn_key=current_turn_key,
+            active_shiki=active_shiki,
+            chosen_skill=chosen_skill,
+            skill_scope=skill_scope,
+            rec_slot=rec_slot,
+            rec_name=rec_name,
+            target_is_enemy=target_is_enemy,
+        )
+
+    def _dispatch_reasoning_and_auto_execution(
+        self,
+        hwnd: int,
+        screen_w: int,
+        screen_h: int,
+        frame_crop: Any,
+        my_status: dict[str, dict[str, Any]],
+        opp_status: dict[str, dict[str, Any]],
+        is_my_turn: bool,
+        plan: _TurnActionPlan,
+        skill_mapping_snapshot: dict[str, str | None],
+        current_time: float,
+    ) -> None:
+        """Schedules asynchronous LLM reasoning and executes Red Mode settle/retry/circuit-breaker."""
+        fallback_msg = str(plan.payload.get("fallback_advice", ""))
+        with self._state_lock:
+            if not self.latest_advice_text:
+                if plan.rec_slot and plan.rec_name and "全體" not in plan.rec_name:
+                    self.latest_advice_text = (
+                        f"🎯 建議優先處理：[{plan.rec_slot}] {plan.rec_name}\n\n💡 戰術對策：\n{fallback_msg}"
+                    )
+                else:
+                    self.latest_advice_text = f"💡 戰術對策：\n{fallback_msg}"
+
+        should_spawn_llm = False
+        with self._state_lock:
+            if not self.is_ai_reasoning and (
+                current_time - self.last_llm_time >= 3.0 or self.last_llm_time == 0.0
+            ):
+                self.is_ai_reasoning = True
+                self.last_llm_time = current_time
+                should_spawn_llm = True
+
+        if should_spawn_llm:
+            threading.Thread(
+                target=self._async_llm_reasoning,
+                args=(plan.payload, plan.turn_key),
+                name="AsyncGemmaWorker",
+                daemon=True,
+            ).start()
+
+        # Cap GPU LLM wait to 0.75s so slow prefill never delays turn decision indefinitely
+        with self._state_lock:
+            if (
+                is_my_turn
+                and self._decision_ready_ts == 0.0
+                and self.last_llm_time > 0.0
+                and (current_time - self.last_llm_time) >= 0.75
+            ):
+                self._decision_ready_ts = current_time
+            ready_ts = self._decision_ready_ts
+            settle_req = self._turn_settle_delay
+
+        if not (
+            self.auto_battle_enabled
+            and is_my_turn
+            and not self._is_cancelled()
+            and not self.auto_executor.emergency_stopped
+        ):
+            return
+
+        attempts_done = self.auto_executor.attempts_in_current_turn
+        settle_elapsed = (current_time - ready_ts) if ready_ts > 0.0 else 0.0
+
+        if attempts_done == 0 and (ready_ts == 0.0 or settle_elapsed < settle_req):
+            rem = max(0.1, settle_req - settle_elapsed) if ready_ts > 0.0 else settle_req
+            wait_msg = (
+                f"⏳ [紅色全自動] 已決策 [{plan.chosen_skill}] → {plan.rec_name}，"
+                f"等待鏡頭與技能欄穩定 ({rem:.1f}s)..."
+            )
+            with self._state_lock:
+                self.latest_auto_action_text = wait_msg
+        elif self.auto_executor.can_execute_this_turn(now=current_time):
+            if attempts_done > self.MAX_TURN_RETRIES:
+                reason_msg = (
+                    f"單回合連續重試達上限 ({self.MAX_TURN_RETRIES} 次)，"
+                    "疑似畫面無回應，已自動暫停點擊"
+                )
+                logger.warning(f"🛑 [AutoExecutor] {reason_msg}")
+                self._handle_emergency_stop(reason_msg)
+            else:
+                try:
+                    _, action_msg = self.auto_executor.execute_turn_action(
+                        hwnd=hwnd,
+                        img_w=screen_w,
+                        img_h=screen_h,
+                        active_shiki_name=plan.active_shiki,
+                        chosen_skill=plan.chosen_skill,
+                        scope=plan.skill_scope,
+                        target_slot=plan.rec_slot,
+                        target_name=plan.rec_name,
+                        target_is_enemy=plan.target_is_enemy,
+                        available_skills=plan.skill_states,
+                        skill_mapping=skill_mapping_snapshot,
+                        physical_slots=self.turn_detector.PHYSICAL_SLOTS,
+                        my_status=my_status,
+                        opp_status=opp_status,
+                        crop=frame_crop,
+                        skip_initial_reaction_sleep=True,
+                    )
+                    if action_msg:
+                        with self._state_lock:
+                            self.latest_auto_action_text = action_msg
+                        if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+                            self.mode_controller.update_status_text(action_msg)
+                except Exception as exec_err:
+                    logger.warning(
+                        f"⚠️ [AutoExecutor] 回合執行異常 (已隔離恢復): {exec_err}", exc_info=True
+                    )
+
+    def _schedule_combined_advice_text(self, root_window: tk.Tk) -> None:
+        """Combines Red Mode status prefix with tactical advice and schedules a UI refresh."""
+        with self._state_lock:
+            auto_txt = self.latest_auto_action_text
+            adv_txt = self.latest_advice_text
+            if auto_txt and adv_txt:
+                advice_to_show = f"{auto_txt}\n\n{adv_txt}"
+            else:
+                advice_to_show = auto_txt or adv_txt
+
+        if advice_to_show and not self._is_cancelled():
+            self.presenter.schedule_advice_text(root_window, advice_to_show, self._is_cancelled)
+
     def _battle_loop(
         self,
         root_window: tk.Tk,
@@ -646,42 +1017,18 @@ class AITacticalManager:
 
                 is_my_turn = self.turn_detector.is_my_turn(screen_color, frame_seq=seq)
                 skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
-
                 if self._is_cancelled():
                     break
 
-                current_time = time.time()
-
-                # Fallback template capture ONLY right after 5-pick lock while still on the draft screen
-                if (
-                    from_five_picks_lock
-                    and not self.battle_has_started
-                    and not self.action_bar_detector.has_locked_templates
-                ):
-                    if (current_time - self.session_start_time) <= 2.2 and not is_my_turn:
-                        if self.action_bar_detector.capture_prep_templates(
-                            screen_color, our_picks=cur_my_draft, lock_on_success=True
-                        ):
-                            logger.info(
-                                f"📸 [ActionBar] 已擷取並鎖定我方 5 隻式神頭像模板: {self.action_bar_detector.slot_to_shiki}"
-                            )
+                self._try_capture_fallback_draft_templates(
+                    screen_color, cur_my_draft, from_five_picks_lock, is_my_turn, time.time()
+                )
 
                 results = self.models.predict_yolo(screen_color)
                 if results is None or self._is_cancelled():
                     break
 
-                boxes_data = []
-                for box in results[0].boxes:
-                    cls_id = int(box.cls[0])
-                    xyxy = box.xyxy[0].cpu().numpy()
-                    boxes_data.append(
-                        {
-                            "cls": cls_id,
-                            "cx": float((xyxy[0] + xyxy[2]) / 2.0),
-                            "cy": float((xyxy[1] + xyxy[3]) / 2.0),
-                        }
-                    )
-
+                boxes_data = self._extract_yolo_boxes(results)
                 current_time = time.time()
 
                 # Brief fade-out guard ONLY right after 5th pick so Ban/Pick card exit doesn't flash early
@@ -696,57 +1043,14 @@ class AITacticalManager:
                     continue
 
                 raw_opp_pts, raw_my_pts = self._extract_valid_combat_points(boxes_data, screen_w, screen_h)
-
-                # Deterministic Turn-UI Baseline Gate:
-                # 1) Never lock on static pauses during VS / opening '先機' animations.
-                # 2) Primary trigger: `is_my_turn == True` (skill bar rendered -> canonical combat camera!).
-                # 3) Enemy-first fallback: provisional entry after opening buffer, followed by a MANDATORY
-                #    `parser.reset_baseline()` hard recalibration on the very first `is_my_turn == True` frame!
-                if not self.battle_has_started:
-                    can_enter_provisional = (
-                        not is_my_turn
-                        and self._should_open_provisional_before_my_turn(
-                            raw_opp_pts, raw_my_pts, current_time, from_five_picks_lock
-                        )
-                    )
-                    if not is_my_turn and not can_enter_provisional:
-                        if (current_time - self.session_start_time) >= 90.0:
-                            self.reset_to_blank(root_window)
-                            break
-                        self._wake_event.wait(timeout=self.POLL_ENTRY_SETTLE)
-                        self._wake_event.clear()
-                        continue
-
-                    with self.models.yolo_lock:
-                        self.parser.reset_baseline()
-                    self.battle_has_started = True
-                    self.has_calibrated_on_my_turn = bool(is_my_turn)
-                    self.is_provisional_baseline = not bool(is_my_turn)
-                    self.no_box_start_time = 0.0
-                    if self.is_provisional_baseline:
-                        logger.info(
-                            "⏳ [BattleLoop] 敵方先手行動中，啟用臨時追蹤基準（待首個我方回合技能欄就緒後強制重校準）。"
-                        )
-                    if self.auto_battle_enabled:
-                        self.auto_executor.reset_for_match()
-                        self.auto_executor.start_kill_switch_monitor(
-                            on_emergency_stop=self._handle_emergency_stop
-                        )
-                        self.auto_executor.is_game_window_foreground(
-                            hwnd, allow_reclaim_from_self=True
-                        )
-                elif is_my_turn and not self.has_calibrated_on_my_turn:
-                    # Mandatory hard recalibration on the FIRST ally skill-bar turn after enemy-first provisional entry!
-                    with self.models.yolo_lock:
-                        self.parser.reset_baseline()
-                    self.has_calibrated_on_my_turn = True
-                    self.is_provisional_baseline = False
-                    logger.info(
-                        "🎯 [BattleLoop] 首個我方回合技能欄已出現，已強制執行 reset_baseline() 重新鎖定標準敵我基準！"
-                    )
-                elif is_my_turn and self.has_calibrated_on_my_turn:
-                    self._recalibrate_opp_if_drifted_on_my_turn(raw_opp_pts, screen_w)
-                    self._recalibrate_my_if_drifted_on_my_turn(raw_my_pts, screen_w, screen_h)
+                gate_action = self._handle_battle_entry_and_calibration(
+                    root_window, hwnd, raw_opp_pts, raw_my_pts, screen_w, screen_h,
+                    is_my_turn, current_time, from_five_picks_lock,
+                )
+                if gate_action == "break":
+                    break
+                if gate_action == "continue":
+                    continue
 
                 turn_just_returned = bool(is_my_turn and not self._last_my_turn_flag)
                 self._last_my_turn_flag = bool(is_my_turn)
@@ -754,7 +1058,6 @@ class AITacticalManager:
                 my_status, opp_status = self.parser.parse_frame(
                     cur_my_draft, cur_opp_draft, boxes_data, screen_w, screen_height=screen_h
                 )
-
                 if self.has_calibrated_on_my_turn:
                     reset_opp, reset_my = self._self_heal_partial_camp_drift(
                         screen_w=screen_w,
@@ -793,92 +1096,9 @@ class AITacticalManager:
                         f"| overlay={self.show_overlay} auto_red={self.auto_battle_enabled}"
                     )
 
-                active_slot: str | None = None
-                active_shiki: str = UNKNOWN_SHIKIGAMI
-                match_score: float = 0.0
-                if is_my_turn:
-                    res_slot, matched_name, match_score = self.action_bar_detector.identify_active_turn(
-                        screen_color
-                    )
-                    if res_slot:
-                        active_slot = res_slot
-                        with self._state_lock:
-                            active_shiki = self.my_slot_map.get(active_slot, matched_name)
-
-                current_turn_key = (is_my_turn, active_slot)
-                turn_key_changed = False
-                with self._state_lock:
-                    if current_turn_key != self.last_turn_key:
-                        turn_key_changed = True
-                        self.last_turn_key = current_turn_key
-                        self.latest_advice_text = ""
-                        self.last_llm_time = 0.0
-                        self._llm_override_slot = None
-                        self._llm_override_skill = None
-                        if is_my_turn:
-                            if active_slot:
-                                logger.info(
-                                    f"🎯 [ActionBar] 行動條頭像比對成功：當前行動式神 = [{active_slot}] {active_shiki} "
-                                    f"(相似度={match_score:.3f})"
-                                )
-                            else:
-                                logger.info(
-                                    f"⚠️ [ActionBar] 行動條頭像未匹配高信心式神 (最高相似度={match_score:.3f}, "
-                                    f"已存模板={len(self.action_bar_detector.prep_templates)}/5)"
-                                )
-                            self._turn_settle_delay = random.uniform(*self.POST_DECISION_BUFFER_RANGE)
-                            self._decision_ready_ts = (
-                                0.0 if self.models.has_active_gpu_llm() else current_time
-                            )
-                        else:
-                            self._decision_ready_ts = 0.0
-                            self.latest_auto_action_text = ""
-
-                    locked_llm_slot = self._llm_override_slot
-                    locked_llm_skill = self._llm_override_skill
-
-                # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
-                if turn_key_changed and is_my_turn:
-                    self.turn_detector.invalidate_skill_mode()
-                    skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
-
-                payload = self.context_builder.build_payload(
-                    my_status,
-                    opp_status,
-                    is_my_turn=is_my_turn,
-                    skill_states=skill_states,
-                    locked_target_slot=locked_llm_slot,
-                    active_slot=active_slot,
-                    active_shiki_name=active_shiki,
+                plan = self._sync_turn_and_resolve_action(
+                    screen_color, seq, my_status, opp_status, is_my_turn, skill_states, current_time
                 )
-
-                rec_slot = payload.get("recommended_target_slot")
-                rec_name = str(payload.get("recommended_target_name", ""))
-                target_is_enemy = bool(payload.get("target_is_enemy", True))
-                chosen_skill = str(payload.get("chosen_skill", "S1"))
-                skill_scope = str(payload.get("skill_scope", "敵方單體"))
-
-                # Apply LLM-selected skill override (when valid & available) and align its target scope
-                if is_my_turn and locked_llm_skill and bool(skill_states.get(locked_llm_skill.lower(), False)):
-                    chosen_skill = locked_llm_skill
-                    shiki_skills = payload.get("active_shikigami_skills") or {}
-                    sk_info = shiki_skills.get(chosen_skill, {}) or shiki_skills.get(chosen_skill.lower(), {})
-                    override_scope = str(sk_info.get("scope", "")).strip()
-                    if override_scope:
-                        skill_scope = override_scope
-                        if "全體" in skill_scope or "群" in skill_scope:
-                            is_ally_aoe = any(
-                                kw in skill_scope for kw in ("我方", "友方", "群輔", "治療", "拉條", "回火")
-                            )
-                            target_is_enemy = ("敵方" in skill_scope) or (not is_ally_aoe)
-                        elif skill_scope == "自己":
-                            target_is_enemy = False
-                            rec_slot = active_slot
-                        elif "我方" in skill_scope:
-                            target_is_enemy = False
-                        else:
-                            target_is_enemy = True
-
                 self.auto_executor.observe_turn_state(is_my_turn)
                 skill_mapping_snapshot = dict(
                     self.turn_detector.get_skill_mapping(screen_color, frame_seq=seq)
@@ -894,10 +1114,10 @@ class AITacticalManager:
                         img_w=screen_w,
                         img_h=screen_h,
                         is_my_turn=is_my_turn,
-                        target_slot=rec_slot,
-                        target_is_enemy=target_is_enemy,
+                        target_slot=plan.rec_slot,
+                        target_is_enemy=plan.target_is_enemy,
                         turn_detector=self.turn_detector,
-                        skill_states=skill_states,
+                        skill_states=plan.skill_states,
                         skill_mapping=skill_mapping_snapshot,
                         crop=frame.crop,
                         is_cancelled_fn=self._is_cancelled,
@@ -905,102 +1125,10 @@ class AITacticalManager:
 
                 if total_alive >= 1 or is_my_turn:
                     self.no_box_start_time = 0.0
-
-                    fallback_msg = str(payload.get("fallback_advice", ""))
-                    with self._state_lock:
-                        if not self.latest_advice_text:
-                            if rec_slot and rec_name and "全體" not in rec_name:
-                                self.latest_advice_text = (
-                                    f"🎯 建議優先處理：[{rec_slot}] {rec_name}\n\n💡 戰術對策：\n{fallback_msg}"
-                                )
-                            else:
-                                self.latest_advice_text = f"💡 戰術對策：\n{fallback_msg}"
-
-                    should_spawn_llm = False
-                    with self._state_lock:
-                        if not self.is_ai_reasoning and (
-                            current_time - self.last_llm_time >= 3.0 or self.last_llm_time == 0.0
-                        ):
-                            self.is_ai_reasoning = True
-                            self.last_llm_time = current_time
-                            should_spawn_llm = True
-
-                    if should_spawn_llm:
-                        threading.Thread(
-                            target=self._async_llm_reasoning,
-                            args=(payload, current_turn_key),
-                            name="AsyncGemmaWorker",
-                            daemon=True,
-                        ).start()
-
-                    # Cap GPU LLM wait to 0.75s so slow prefill never delays turn decision indefinitely
-                    with self._state_lock:
-                        if (
-                            is_my_turn
-                            and self._decision_ready_ts == 0.0
-                            and self.last_llm_time > 0.0
-                            and (current_time - self.last_llm_time) >= 0.75
-                        ):
-                            self._decision_ready_ts = current_time
-                        ready_ts = self._decision_ready_ts
-                        settle_req = self._turn_settle_delay
-
-                    if (
-                        self.auto_battle_enabled
-                        and is_my_turn
-                        and not self._is_cancelled()
-                        and not self.auto_executor.emergency_stopped
-                    ):
-                        attempts_done = self.auto_executor.attempts_in_current_turn
-                        settle_elapsed = (current_time - ready_ts) if ready_ts > 0.0 else 0.0
-
-                        if attempts_done == 0 and (ready_ts == 0.0 or settle_elapsed < settle_req):
-                            rem = max(0.1, settle_req - settle_elapsed) if ready_ts > 0.0 else settle_req
-                            wait_msg = (
-                                f"⏳ [紅色全自動] 已決策 [{chosen_skill}] → {rec_name}，"
-                                f"等待鏡頭與技能欄穩定 ({rem:.1f}s)..."
-                            )
-                            with self._state_lock:
-                                self.latest_auto_action_text = wait_msg
-                        elif self.auto_executor.can_execute_this_turn(now=current_time):
-                            if attempts_done > self.MAX_TURN_RETRIES:
-                                reason_msg = (
-                                    f"單回合連續重試達上限 ({self.MAX_TURN_RETRIES} 次)，"
-                                    "疑似畫面無回應，已自動暫停點擊"
-                                )
-                                logger.warning(f"🛑 [AutoExecutor] {reason_msg}")
-                                self._handle_emergency_stop(reason_msg)
-                            else:
-                                try:
-                                    _, action_msg = self.auto_executor.execute_turn_action(
-                                        hwnd=hwnd,
-                                        img_w=screen_w,
-                                        img_h=screen_h,
-                                        active_shiki_name=active_shiki,
-                                        chosen_skill=chosen_skill,
-                                        scope=skill_scope,
-                                        target_slot=rec_slot,
-                                        target_name=rec_name,
-                                        target_is_enemy=target_is_enemy,
-                                        available_skills=skill_states,
-                                        skill_mapping=skill_mapping_snapshot,
-                                        physical_slots=self.turn_detector.PHYSICAL_SLOTS,
-                                        my_status=my_status,
-                                        opp_status=opp_status,
-                                        crop=frame.crop,
-                                        skip_initial_reaction_sleep=True,
-                                    )
-                                    if action_msg:
-                                        with self._state_lock:
-                                            self.latest_auto_action_text = action_msg
-                                        if self.mode_controller and hasattr(
-                                            self.mode_controller, "update_status_text"
-                                        ):
-                                            self.mode_controller.update_status_text(action_msg)
-                                except Exception as exec_err:
-                                    logger.warning(
-                                        f"⚠️ [AutoExecutor] 回合執行異常 (已隔離恢復): {exec_err}", exc_info=True
-                                    )
+                    self._dispatch_reasoning_and_auto_execution(
+                        hwnd, screen_w, screen_h, frame.crop, my_status, opp_status,
+                        is_my_turn, plan, skill_mapping_snapshot, current_time,
+                    )
                 else:
                     if self.no_box_start_time == 0.0:
                         self.no_box_start_time = current_time
@@ -1009,17 +1137,7 @@ class AITacticalManager:
                         self.reset_to_blank(root_window)
                         break
 
-                with self._state_lock:
-                    auto_txt = self.latest_auto_action_text
-                    adv_txt = self.latest_advice_text
-                    if auto_txt and adv_txt:
-                        advice_to_show = f"{auto_txt}\n\n{adv_txt}"
-                    else:
-                        advice_to_show = auto_txt or adv_txt
-
-                if advice_to_show and not self._is_cancelled():
-                    self.presenter.schedule_advice_text(root_window, advice_to_show, self._is_cancelled)
-
+                self._schedule_combined_advice_text(root_window)
                 poll_sec = self.POLL_MY_TURN if is_my_turn else self.POLL_OPP_TURN
                 self._wake_event.wait(timeout=poll_sec)
                 self._wake_event.clear()

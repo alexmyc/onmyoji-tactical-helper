@@ -1,6 +1,6 @@
 # Security Policy & Credential Isolation Governance
 
-This document defines the security architecture, credential-isolation controls, runtime zero-log guarantees, privilege boundaries, and vulnerability-reporting guidelines for **Onmyoji Tactical Helper**, aligned with **ISO/IEC 27001** (Information Security Management Controls) and **OWASP Desktop Application Security** best practices.
+This document defines the security architecture, credential-isolation controls, runtime zero-log guarantees, privilege boundaries, and vulnerability-reporting guidelines for **Onmyoji Tactical Helper**, mapped to **ISO/IEC 25010, 27001, and 29119** practices alongside **OWASP Desktop Application Security** guidance (internal engineering governance, not external certification).
 
 ---
 
@@ -13,18 +13,19 @@ This document defines the security architecture, credential-isolation controls, 
 
 ---
 
-## 2. Dual-Track Credential, Log & Data Isolation (`ISO/IEC 27001` A.8.11 / A.8.12)
+## 2. Dual-Track Credential, Log & Data Isolation (Mapped to `ISO/IEC 27001` A.8.11 / A.8.12 Practices)
 
 To enable frictionless technical evaluation without risking accidental exposure of private data sources, endpoint URLs, or local diagnostic artifacts, the system enforces strict **Dual-Track Isolation** across source control, runtime initialization, and binary distribution:
 
 1. **Zero Tracked Secrets or Model Binaries in Source Control**:
    - Local `.env` files, neural model weight binaries (`*.pt`, `*.gguf`), runtime logs (`logs/`), and build artifacts (`dist/`, `build/`, `*.zip`) are strictly excluded via `.gitignore`.
    - Only the sanitized configuration template ([.env.example](.env.example)), containing empty keys, is tracked in Git.
-2. **Credential-Free Default & Evaluation Sandbox Packaging (`build_release.py`)**:
+2. **Credential-Free Default Packaging & Strict `.env` Allowlist (`build_release.py`)**:
    - Running `python build_release.py` (default non-interactive mode or `--profile eval-sandbox`) bundles `.env.example` only, writes `data/demo_default.flag`, omits UAC elevation, and **never** copies a local `.env` into `dist/OnmyojiHelper_Evaluation_Sandbox/data/` or `OnmyojiHelper_Evaluation_Sandbox_Win64.zip`.
-   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated local profile (`--profile hardened-full | hardened-lite | standard-full`), enforced by an automated post-build audit verifying root layout cleanliness, credential-policy compliance, `34/34` native `.pyd` binaries with `0` `.py` source files on hardened builds, live `OnmyojiHelper.exe --smoke-check` execution, and zero generated log files.
+   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated local profile (`--profile hardened-full | hardened-lite | standard-full`), and `rewrite_packaged_dotenv()` filters entries strictly against an explicit 12-key runtime allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), stripping all unrelated local developer environment variables and comments before writing `data/.env`. An automated post-build audit enforces root layout cleanliness, `.env` allowlist and credential-policy compliance, `34/34` native `.pyd` binaries with `0` `.py` source files on hardened builds, live `OnmyojiHelper.exe --smoke-check` execution, and zero generated log files.
 3. **Frozen Executable Zero-Log Runtime Policy (`infra/logger_setup.py`)**:
-   - Packaged frozen `.exe` builds (`getattr(sys, "frozen", False) == True`) disable rotating disk file logging completely by default (`logging.NullHandler` fallback when `sys.stdout is None`), ensuring zero `logs/` directories or `*.log` files are written during evaluation or normal execution unless an operator explicitly sets `ONMYOJI_ENABLE_FILE_LOG=1`.
+   - Packaged frozen `.exe` builds (`getattr(sys, "frozen", False) == True`) disable rotating disk file logging completely by default (`logging.NullHandler` fallback when `sys.stdout is None`), ensuring zero `logs/` directories or `*.log` files are written during evaluation or normal execution.
+   - Operators may optionally opt in to diagnostic disk logging by setting `ONMYOJI_ENABLE_FILE_LOG=1` (hardened profiles additionally set `ONMYOJI_LOG_LEVEL=WARNING` in their allowlisted `data/.env` so opt-in logs stay minimal). Source runs write rotating logs to `logs/app_runtime.log` by default unless `ONMYOJI_DISABLE_FILE_LOG=1` is set.
    - Step 6 of `build_release.py` automatically asserts zero `logs/` or `*.log` artifacts remain after running `OnmyojiHelper.exe --smoke-check`.
 4. **Public Sandbox Fallback (`--demo` & Zero-Config Startup)**:
    - When `.env` is absent or `--demo` is supplied, `EnvLoader`, `AuthService`, and `SheetsSyncStore` bypass all external network requests and Windows UAC elevation prompts, operating 100% offline against the built-in sample dataset (`src/onmyoji_helper/domain/public_demo_data.py`).

@@ -316,23 +316,39 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
         chat_gguf.resolve()
     )
 
-    # 3. Verify `rewrite_packaged_dotenv` never mutates source `.env` while injecting profile overrides
+    # 3. Verify `rewrite_packaged_dotenv` enforces strict allowlist and never mutates source `.env`
     src_env = tmp_path / ".env"
-    orig_content = "ONMYOJI_AUTH_CSV_URL=mock_whitelist_endpoint\nONMYOJI_SHEET_DICT_MAP=sheet123\n"
+    orig_content = (
+        "# Local developer secret comment should never leak\n"
+        "ONMYOJI_AUTH_CSV_URL=mock_whitelist_endpoint\n"
+        "ONMYOJI_SHEET_DICT_MAP=sheet123\n"
+        "OPENAI_API_KEY=sk-local-dev-secret-do-not-ship\n"
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI_LOCAL_ONLY\n"
+        "CUSTOM_DEV_FLAG=1\n"
+    )
     src_env.write_text(orig_content, encoding="utf-8")
 
     dst_hfull_env = tmp_path / "dist_hfull" / "data" / ".env"
-    build_release.rewrite_packaged_dotenv(
+    stripped_hfull = build_release.rewrite_packaged_dotenv(
         str(src_env),
         str(dst_hfull_env),
         updates={"LOCAL_LLM_MODEL_PATH": "data/models/gemma.gguf", "ONMYOJI_LOG_LEVEL": "WARNING"},
         remove_keys={"FORCE_LITE_ENGINE"},
     )
     assert src_env.read_text(encoding="utf-8") == orig_content
+    assert stripped_hfull == ["AWS_SECRET_ACCESS_KEY", "CUSTOM_DEV_FLAG", "OPENAI_API_KEY"]
+    raw_hfull_text = dst_hfull_env.read_text(encoding="utf-8")
+    assert "sk-local-dev-secret" not in raw_hfull_text
+    assert "Local developer secret comment" not in raw_hfull_text
     parsed_hfull = parse_dotenv_file(str(dst_hfull_env))
+    assert set(parsed_hfull.keys()) <= build_release.PACKAGED_DOTENV_ALLOWED_KEYS
     assert parsed_hfull["ONMYOJI_AUTH_CSV_URL"] == "mock_whitelist_endpoint"
+    assert parsed_hfull["ONMYOJI_SHEET_DICT_MAP"] == "sheet123"
     assert parsed_hfull["LOCAL_LLM_MODEL_PATH"] == "data/models/gemma.gguf"
     assert parsed_hfull["ONMYOJI_LOG_LEVEL"] == "WARNING"
+    assert "OPENAI_API_KEY" not in parsed_hfull
+    assert "AWS_SECRET_ACCESS_KEY" not in parsed_hfull
+    assert "CUSTOM_DEV_FLAG" not in parsed_hfull
 
     dst_hlite_env = tmp_path / "dist_hlite" / "data" / ".env"
     build_release.rewrite_packaged_dotenv(
@@ -342,6 +358,7 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
         remove_keys={"LOCAL_LLM_MODEL_PATH"},
     )
     parsed_hlite = parse_dotenv_file(str(dst_hlite_env))
+    assert set(parsed_hlite.keys()) <= build_release.PACKAGED_DOTENV_ALLOWED_KEYS
     assert parsed_hlite["FORCE_LITE_ENGINE"] == "1"
     assert "LOCAL_LLM_MODEL_PATH" not in parsed_hlite
 
@@ -462,3 +479,29 @@ def test_frozen_executable_creates_zero_log_files_unless_explicitly_enabled(
     for hdlr in list(log_inst.handlers):
         log_inst.removeHandler(hdlr)
         hdlr.close()
+
+
+def test_benchmark_llm_memory_lifecycle_skips_gracefully_without_gguf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensures `scripts/run_benchmarks.py` memory routine skips cleanly when disabled or missing GGUF."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "run_benchmarks.py"
+    spec = importlib.util.spec_from_file_location("run_benchmarks_mod", str(script_path))
+    assert spec is not None and spec.loader is not None
+    bench_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench_mod)
+
+    # 1. Explicit skip flag
+    skipped = bench_mod._benchmark_llm_memory_lifecycle(cycles=1, skip=True)
+    assert skipped["status"] == "skipped"
+    assert "--skip-llm-memory" in skipped["reason"]
+
+    # 2. Missing local .gguf model gracefully skips without raising
+    monkeypatch.delenv("FORCE_LITE_ENGINE", raising=False)
+    monkeypatch.delenv("FORCE_RULE_MODE", raising=False)
+    monkeypatch.setattr(bench_mod, "resolve_configured_gguf_path", lambda *_a, **_kw: None)
+    missing = bench_mod._benchmark_llm_memory_lifecycle(cycles=1, skip=False)
+    assert missing["status"] == "skipped"
+    assert missing["reason"]

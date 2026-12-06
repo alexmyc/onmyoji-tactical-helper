@@ -165,7 +165,7 @@ def test_opening_ban_icon_only_reveal_and_post_five_pick_extra_ban() -> None:
 
 
 def test_draft_matcher_anti_collision_fuzzy_rescue_and_pick_upgrade() -> None:
-    """Verifies Bilibili-spider-ported matcher rules: single-char guard, punctuation/variant cleanup,
+    """Verifies ShikigamiDraftMatcher rules: single-char guard, punctuation/variant cleanup,
     bounded 1-char fuzzy rescue, and 3.5s clipped-name / rarity-variant pick upgrade."""
     extended_dict = [
         ("鬼王酒吞童子", "吞"),

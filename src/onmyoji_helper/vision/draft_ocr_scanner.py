@@ -1,7 +1,7 @@
 """Draft Screen OCR Scanner Module for Onmyoji Tactical Helper.
 
 Encapsulates RapidOCR lazy initialization (DirectML/CPU memory-isolated, `use_cls=False`
-with high-recall `Bilibili spider`-tuned `det_thresh=0.14` / `det_unclip_ratio=2.0`),
+with high-recall DBNet parameters `det_thresh=0.14` / `det_unclip_ratio=2.0`),
 4-zone dark-aware LAB-CLAHE + adaptive Gamma + unsharp preprocessing, adaptive target-height
 scaling across shrunk/native/enlarged windows, dark seam separation between stitched ally/opp
 ROIs, vertical multi-box name merging, 8x4 local-grid motion-diff gating, and sliding-window
@@ -49,7 +49,7 @@ DEFAULT_KNOWN_TOKEN_MIN_CONFIDENCE: float = 0.28
 DEFAULT_MIN_CONSECUTIVE_FRAMES: int = 2
 TEMPORAL_VOTE_WINDOW_SEC: float = 3.0
 
-# Dark-frame / localized shadowed-zone enhancement thresholds (ported from Bilibili spider)
+# Dark-frame / localized shadowed-zone enhancement thresholds
 DARK_FRAME_MEAN_THRESH: float = 105.0
 DARK_ZONE_MEAN_THRESH: float = 75.0
 FLAT_FRAME_STD_THRESH: float = 2.2
@@ -150,10 +150,10 @@ def merge_vertical_ocr_boxes(
 ) -> list[Any]:
     """Merges vertically stacked single/short OCR boxes into joined vertical shikigami names.
 
-    Adapted from `Bilibili spider`'s `merge_vertical_ocr_boxes`: when DBNet splits a vertical
-    nameplate (e.g. `['禪', '心', '雲', '外', '鏡']` or `['大夜摩', '天閻魔']`) into separate
-    boxes aligned along X and contiguous along Y, appends the assembled vertical box alongside
-    the original items so recall rises sharply without ever disturbing horizontal labels.
+    When DBNet splits a vertical nameplate (e.g. `['禪', '心', '雲', '外', '鏡']` or
+    `['大夜摩', '天閻魔']`) into separate boxes aligned along X and contiguous along Y,
+    appends the assembled vertical box alongside the original items so recall rises sharply
+    without ever disturbing horizontal labels.
     """
     if len(raw_items) < 2:
         return list(raw_items)
@@ -352,7 +352,7 @@ class DraftOcrScanner:
         self._pending_latest_cols: dict[str, bool] = {}
 
     def _ensure_ocr_engine(self) -> Callable[[np.ndarray], tuple[Any, Any]]:
-        """Lazily initializes RapidOCR (`use_cls=False` with high-recall `Bilibili spider` det params)."""
+        """Lazily initializes RapidOCR (`use_cls=False` with high-recall DBNet parameters)."""
         if self._ocr_engine is None:
             from rapidocr_onnxruntime import RapidOCR
 
@@ -476,6 +476,169 @@ class DraftOcrScanner:
         self._pending_latest_cols[column_key] = has_pending_this_frame
         return kept, dropped
 
+    def _update_five_picks_window(self, in_battle_five_picks: bool, now_ts: float) -> bool:
+        """Tracks the 25s post-5-pick extra-ban window and returns True when still inside it."""
+        if in_battle_five_picks:
+            if self._five_picks_enter_ts == 0.0:
+                self._five_picks_enter_ts = now_ts
+        else:
+            self._five_picks_enter_ts = 0.0
+
+        return (
+            in_battle_five_picks
+            and self._five_picks_enter_ts > 0.0
+            and (now_ts - self._five_picks_enter_ts) < POST_PICK_BAN_SCAN_SEC
+        )
+
+    def _should_skip_static_ocr(
+        self,
+        use_settle_lowres_mode: bool,
+        is_active_state: bool,
+        has_locked_opp_ban: bool,
+        in_post_pick_ban_window: bool,
+        curr_opp_small_blur: np.ndarray | None,
+        curr_my_small_blur: np.ndarray | None,
+        now_ts: float,
+    ) -> bool:
+        """Returns True when motion-diff gating permits skipping redundant OCR on static frames."""
+        if use_settle_lowres_mode:
+            if self.prev_opp_small_blur is not None and curr_opp_small_blur is not None:
+                diff_opp = cv2.mean(cv2.absdiff(curr_opp_small_blur, self.prev_opp_small_blur))[0]
+                return diff_opp < 6.0 and (now_ts - self.last_ocr_time) < IN_BATTLE_DIFF_INTERVAL
+            return False
+
+        # Never skip OCR before Ban lock, during post-pick extra-ban window, or while pending vote
+        if not (
+            is_active_state
+            and has_locked_opp_ban
+            and not in_post_pick_ban_window
+            and not self._has_pending_verifications()
+            and self.prev_opp_small_blur is not None
+            and curr_opp_small_blur is not None
+            and self.prev_my_small_blur is not None
+            and curr_my_small_blur is not None
+        ):
+            return False
+
+        return (
+            self._is_roi_static(curr_opp_small_blur, self.prev_opp_small_blur)
+            and self._is_roi_static(curr_my_small_blur, self.prev_my_small_blur)
+            and (now_ts - self.last_ocr_time) < OCR_FALLBACK_INTERVAL
+        )
+
+    def _scan_settlement_roi(
+        self,
+        ocr_fn: Callable[[np.ndarray], tuple[Any, Any]],
+        roi_opp_color: np.ndarray,
+        conf_thresh: float,
+        known_thresh: float,
+        now_ts: float,
+    ) -> list[Any]:
+        """Runs lightweight downscaled settlement-screen OCR during active 5v5 combat."""
+        h_opp, w_opp = roi_opp_color.shape[:2] if roi_opp_color.ndim >= 2 else (0, 0)
+        if h_opp <= 0 or w_opp <= 0:
+            return []
+
+        if w_opp > 640:
+            scale = 640.0 / float(w_opp)
+            settle_img = cv2.resize(
+                roi_opp_color,
+                (640, max(1, int(h_opp * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            settle_img = roi_opp_color
+
+        ocr_settle, _ = ocr_fn(settle_img)
+        raw_settle = list(ocr_settle) if ocr_settle else []
+        ocr_opp, dropped = self._filter_column_temporal(
+            "settle", raw_settle, conf_thresh, known_thresh, now_ts
+        )
+        if dropped > 0:
+            logger.debug(
+                f"[DraftOcrScanner] Filtered {dropped} unverified/low-confidence settlement OCR boxes."
+            )
+        return ocr_opp
+
+    def _scan_dual_draft_columns(
+        self,
+        ocr_fn: Callable[[np.ndarray], tuple[Any, Any]],
+        roi_opp_color: np.ndarray,
+        roi_my_color: np.ndarray | None,
+        conf_thresh: float,
+        known_thresh: float,
+        now_ts: float,
+    ) -> tuple[list[Any], list[Any]]:
+        """Preprocesses, stitches, and runs single-pass dual-column OCR on ally & opponent ROIs."""
+        h_opp, w_opp = roi_opp_color.shape[:2] if roi_opp_color.ndim >= 2 else (0, 0)
+        h_my, w_my = (
+            roi_my_color.shape[:2]
+            if roi_my_color is not None and roi_my_color.ndim >= 2
+            else (0, 0)
+        )
+        if h_opp <= 0 or w_opp <= 0 or h_my <= 0 or w_my <= 0 or roi_my_color is None:
+            return [], []
+
+        target_w_opp, target_h_opp, opp_interp = compute_adaptive_opp_size(w_opp, h_opp)
+        img_opp_resized = (
+            roi_opp_color
+            if (target_w_opp, target_h_opp) == (w_opp, h_opp)
+            else cv2.resize(roi_opp_color, (target_w_opp, target_h_opp), interpolation=opp_interp)
+        )
+
+        target_h_my = target_h_opp
+        target_w_my = max(1, int(round(w_my * (target_h_my / float(h_my)))))
+        my_interp = cv2.INTER_AREA if target_h_my < h_my else cv2.INTER_LINEAR
+        img_my_resized = (
+            roi_my_color
+            if (target_w_my, target_h_my) == (w_my, h_my)
+            else cv2.resize(roi_my_color, (target_w_my, target_h_my), interpolation=my_interp)
+        )
+
+        # Dark-frame / shadowed-zone rescue before stitching (pass-through on well-lit frames)
+        img_my_proc, _ = preprocess_draft_roi_for_ocr(img_my_resized)
+        img_opp_proc, _ = preprocess_draft_roi_for_ocr(img_opp_resized)
+
+        # Pad top & outer borders + 12px dark seam bar so DBNet (unclip=2.0) never fuses ally/opp text
+        img_my_padded = cv2.copyMakeBorder(
+            img_my_proc, TOP_BAN_PAD_PX, 4, 4, 0, cv2.BORDER_REPLICATE
+        )
+        img_opp_padded = cv2.copyMakeBorder(
+            img_opp_proc, TOP_BAN_PAD_PX, 4, 0, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
+        )
+        seam_bar = np.zeros((img_my_padded.shape[0], STITCH_GAP_PX, 3), dtype=np.uint8)
+        combined_roi = np.hstack((img_my_padded, seam_bar, img_opp_padded))
+        x_border = img_my_padded.shape[1] + (STITCH_GAP_PX * 0.5)
+
+        ocr_combined, _ = ocr_fn(combined_roi)
+        raw_my: list[Any] = []
+        raw_opp: list[Any] = []
+        if ocr_combined:
+            for res in ocr_combined:
+                box = res[0]
+                x_center = sum(pt[0] for pt in box) / 4.0
+                if x_center < x_border:
+                    raw_my.append(res)
+                else:
+                    raw_opp.append(res)
+
+        merged_my = merge_vertical_ocr_boxes(raw_my, min_box_conf=known_thresh)
+        merged_opp = merge_vertical_ocr_boxes(raw_opp, min_box_conf=known_thresh)
+
+        ocr_my, dropped_my = self._filter_column_temporal(
+            "my", merged_my, conf_thresh, known_thresh, now_ts
+        )
+        ocr_opp, dropped_opp = self._filter_column_temporal(
+            "opp", merged_opp, conf_thresh, known_thresh, now_ts
+        )
+
+        total_dropped = dropped_my + dropped_opp
+        if total_dropped > 0:
+            logger.debug(
+                f"[DraftOcrScanner] Held/filtered {total_dropped} draft OCR boxes pending confidence/temporal gate."
+            )
+        return ocr_opp, ocr_my
+
     def scan_draft_rois(
         self,
         screen_color: np.ndarray,
@@ -498,18 +661,7 @@ class DraftOcrScanner:
         if screen_gray is None:
             screen_gray = cv2.cvtColor(screen_color, cv2.COLOR_BGR2GRAY)
 
-        if in_battle_five_picks:
-            if self._five_picks_enter_ts == 0.0:
-                self._five_picks_enter_ts = now_ts
-        else:
-            self._five_picks_enter_ts = 0.0
-
-        # Keep full Ban/Pick scanning active for 25s after Pick 5 so post-pick '加禁' is never missed!
-        in_post_pick_ban_window = (
-            in_battle_five_picks
-            and self._five_picks_enter_ts > 0.0
-            and (now_ts - self._five_picks_enter_ts) < POST_PICK_BAN_SCAN_SEC
-        )
+        in_post_pick_ban_window = self._update_five_picks_window(in_battle_five_picks, now_ts)
         use_settle_lowres_mode = in_battle_five_picks and not in_post_pick_ban_window
 
         # Top y=0 is completely unclipped; extend x to 0.32..0.99 during Ban & Post-Pick Extra-Ban
@@ -519,45 +671,26 @@ class DraftOcrScanner:
         opp_x_end = int(w * 0.99)
         opp_y_end = int(h * 0.56)
         roi_opp_color = screen_color[0:opp_y_end, opp_x_start:opp_x_end]
-        roi_opp_motion_gray = screen_gray[0:opp_y_end, int(w * 0.32) : opp_x_end]
+        curr_opp_small_blur = get_downsampled_blur(screen_gray[0:opp_y_end, int(w * 0.32) : opp_x_end])
 
-        curr_opp_small_blur = get_downsampled_blur(roi_opp_motion_gray)
-        curr_my_small_blur: np.ndarray | None = None
         roi_my_color: np.ndarray | None = None
-        run_ocr = True
-
-        if use_settle_lowres_mode:
-            if self.prev_opp_small_blur is not None and curr_opp_small_blur is not None:
-                diff_opp = cv2.mean(cv2.absdiff(curr_opp_small_blur, self.prev_opp_small_blur))[0]
-                if diff_opp < 6.0 and (now_ts - self.last_ocr_time) < IN_BATTLE_DIFF_INTERVAL:
-                    run_ocr = False
-        else:
+        curr_my_small_blur: np.ndarray | None = None
+        if not use_settle_lowres_mode:
             # Gently widened ally column (0.05..0.26) prevents clipping 5–6 char shikigami names
             my_y_start, my_y_end = int(h * 0.08), opp_y_end
             my_x_start, my_x_end = int(w * 0.05), int(w * 0.26)
             roi_my_color = screen_color[my_y_start:my_y_end, my_x_start:my_x_end]
-            roi_my_motion_gray = screen_gray[my_y_start:my_y_end, my_x_start:my_x_end]
-            curr_my_small_blur = get_downsampled_blur(roi_my_motion_gray)
+            curr_my_small_blur = get_downsampled_blur(screen_gray[my_y_start:my_y_end, my_x_start:my_x_end])
 
-            # Never skip OCR before Ban lock, during post-pick extra-ban window, or while pending vote
-            if (
-                is_active_state
-                and has_locked_opp_ban
-                and not in_post_pick_ban_window
-                and not self._has_pending_verifications()
-                and self.prev_opp_small_blur is not None
-                and curr_opp_small_blur is not None
-                and self.prev_my_small_blur is not None
-                and curr_my_small_blur is not None
-            ):
-                if (
-                    self._is_roi_static(curr_opp_small_blur, self.prev_opp_small_blur)
-                    and self._is_roi_static(curr_my_small_blur, self.prev_my_small_blur)
-                    and (now_ts - self.last_ocr_time) < OCR_FALLBACK_INTERVAL
-                ):
-                    run_ocr = False
-
-        if not run_ocr:
+        if self._should_skip_static_ocr(
+            use_settle_lowres_mode=use_settle_lowres_mode,
+            is_active_state=is_active_state,
+            has_locked_opp_ban=has_locked_opp_ban,
+            in_post_pick_ban_window=in_post_pick_ban_window,
+            curr_opp_small_blur=curr_opp_small_blur,
+            curr_my_small_blur=curr_my_small_blur,
+            now_ts=now_ts,
+        ):
             return [], [], False
 
         ocr_fn = self._ensure_ocr_engine()
@@ -570,99 +703,13 @@ class DraftOcrScanner:
             if known_token_min_confidence is None
             else float(known_token_min_confidence)
         )
-        ocr_opp: list[Any] = []
-        ocr_my: list[Any] = []
-        h_opp, w_opp = roi_opp_color.shape[:2] if roi_opp_color.ndim >= 2 else (0, 0)
 
         if use_settle_lowres_mode:
-            if h_opp > 0 and w_opp > 0:
-                if w_opp > 640:
-                    scale = 640.0 / float(w_opp)
-                    settle_img = cv2.resize(
-                        roi_opp_color,
-                        (640, max(1, int(h_opp * scale))),
-                        interpolation=cv2.INTER_AREA,
-                    )
-                else:
-                    settle_img = roi_opp_color
-                ocr_settle, _ = ocr_fn(settle_img)
-                raw_settle = list(ocr_settle) if ocr_settle else []
-                ocr_opp, dropped = self._filter_column_temporal(
-                    "settle", raw_settle, conf_thresh, known_thresh, now_ts
-                )
-                if dropped > 0:
-                    logger.debug(
-                        f"[DraftOcrScanner] Filtered {dropped} unverified/low-confidence settlement OCR boxes."
-                    )
-            return ocr_opp, ocr_my, True
+            ocr_opp = self._scan_settlement_roi(ocr_fn, roi_opp_color, conf_thresh, known_thresh, now_ts)
+            return ocr_opp, [], True
 
         self.prev_my_small_blur = curr_my_small_blur
-        h_my, w_my = (
-            roi_my_color.shape[:2]
-            if roi_my_color is not None and roi_my_color.ndim >= 2
-            else (0, 0)
+        ocr_opp, ocr_my = self._scan_dual_draft_columns(
+            ocr_fn, roi_opp_color, roi_my_color, conf_thresh, known_thresh, now_ts
         )
-        if h_opp > 0 and w_opp > 0 and h_my > 0 and w_my > 0 and roi_my_color is not None:
-            target_w_opp, target_h_opp, opp_interp = compute_adaptive_opp_size(w_opp, h_opp)
-            if (target_w_opp, target_h_opp) == (w_opp, h_opp):
-                img_opp_resized = roi_opp_color
-            else:
-                img_opp_resized = cv2.resize(
-                    roi_opp_color, (target_w_opp, target_h_opp), interpolation=opp_interp
-                )
-
-            target_h_my = target_h_opp
-            target_w_my = max(1, int(round(w_my * (target_h_my / float(h_my)))))
-            my_interp = cv2.INTER_AREA if target_h_my < h_my else cv2.INTER_LINEAR
-            if (target_w_my, target_h_my) == (w_my, h_my):
-                img_my_resized = roi_my_color
-            else:
-                img_my_resized = cv2.resize(
-                    roi_my_color, (target_w_my, target_h_my), interpolation=my_interp
-                )
-
-            # Dark-frame / shadowed-zone rescue before stitching (pass-through on well-lit frames)
-            img_my_proc, _ = preprocess_draft_roi_for_ocr(img_my_resized)
-            img_opp_proc, _ = preprocess_draft_roi_for_ocr(img_opp_resized)
-
-            # Pad top & outer borders + 12px dark seam bar so DBNet (unclip=2.0) never fuses ally/opp text
-            img_my_padded = cv2.copyMakeBorder(
-                img_my_proc, TOP_BAN_PAD_PX, 4, 4, 0, cv2.BORDER_REPLICATE
-            )
-            img_opp_padded = cv2.copyMakeBorder(
-                img_opp_proc, TOP_BAN_PAD_PX, 4, 0, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
-            )
-            seam_bar = np.zeros((img_my_padded.shape[0], STITCH_GAP_PX, 3), dtype=np.uint8)
-            combined_roi = np.hstack((img_my_padded, seam_bar, img_opp_padded))
-            x_border = img_my_padded.shape[1] + (STITCH_GAP_PX * 0.5)
-
-            ocr_combined, _ = ocr_fn(combined_roi)
-            raw_my: list[Any] = []
-            raw_opp: list[Any] = []
-            if ocr_combined:
-                for res in ocr_combined:
-                    box = res[0]
-                    x_center = sum(pt[0] for pt in box) / 4.0
-                    if x_center < x_border:
-                        raw_my.append(res)
-                    else:
-                        raw_opp.append(res)
-
-            # Assemble vertically split shikigami names (e.g. Ban vertical banners / tall nameplates)
-            merged_my = merge_vertical_ocr_boxes(raw_my, min_box_conf=known_thresh)
-            merged_opp = merge_vertical_ocr_boxes(raw_opp, min_box_conf=known_thresh)
-
-            ocr_my, dropped_my = self._filter_column_temporal(
-                "my", merged_my, conf_thresh, known_thresh, now_ts
-            )
-            ocr_opp, dropped_opp = self._filter_column_temporal(
-                "opp", merged_opp, conf_thresh, known_thresh, now_ts
-            )
-
-            total_dropped = dropped_my + dropped_opp
-            if total_dropped > 0:
-                logger.debug(
-                    f"[DraftOcrScanner] Held/filtered {total_dropped} draft OCR boxes pending confidence/temporal gate."
-                )
-
         return ocr_opp, ocr_my, True

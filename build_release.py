@@ -50,6 +50,26 @@ YOLO_WEIGHT_FILE: str = "best.pt"
 DEFAULT_GGUF_FILE: str = "gemma-4-E2B-it-Q4_K_M.gguf"
 DEMO_FLAG_FILE: str = "demo_default.flag"
 
+# Strict allowlist of runtime keys permitted inside packaged `data/.env` files.
+# Any unrelated local development variables (API tokens, cloud credentials, scratch keys)
+# present in the developer's root `.env` are stripped automatically during packaging.
+PACKAGED_DOTENV_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "ONMYOJI_AUTH_CSV_URL",
+        "ONMYOJI_SHEET_DICT_MAP",
+        "ONMYOJI_SHEET_DB_EXPORT",
+        "ONMYOJI_SHEET_MULTI_SHORTS",
+        "ONMYOJI_SHEET_SHIKIGAMI_TAGS",
+        "ONMYOJI_SHEET_VERSION_CTRL",
+        "LOCAL_LLM_MODEL_PATH",
+        "FORCE_LITE_ENGINE",
+        "FORCE_RULE_MODE",
+        "ONMYOJI_LOG_LEVEL",
+        "ONMYOJI_ENABLE_FILE_LOG",
+        "ONMYOJI_DISABLE_FILE_LOG",
+    }
+)
+
 
 @dataclass(frozen=True)
 class BuildProfileSpec:
@@ -407,40 +427,41 @@ def rewrite_packaged_dotenv(
     dst_dotenv_path: str,
     updates: dict[str, str],
     remove_keys: set[str] | None = None,
-) -> None:
-    """Copies `src_dotenv_path` to `dst_dotenv_path` with targeted key overrides (never mutating root `.env`)."""
+    allowed_keys: frozenset[str] = PACKAGED_DOTENV_ALLOWED_KEYS,
+) -> list[str]:
+    """Generates a sanitized, allowlist-filtered `data/.env` (never mutating root `.env`).
+
+    Returns:
+        Sorted list of non-allowlisted key names stripped from `src_dotenv_path`.
+    """
     removed = {k.strip() for k in (remove_keys or set())}
-    out_lines: list[str] = []
-    seen_keys: set[str] = set()
+    invalid_updates = sorted(k for k in updates if k not in allowed_keys)
+    if invalid_updates:
+        raise ValueError(f"Non-allowlisted keys cannot be written to packaged .env: {invalid_updates}")
 
-    if os.path.isfile(src_dotenv_path):
-        with open(src_dotenv_path, encoding="utf-8") as f:
-            for raw_line in f:
-                stripped = raw_line.strip()
-                if stripped and not stripped.startswith("#") and "=" in stripped:
-                    check_line = stripped[7:].strip() if stripped.startswith("export ") else stripped
-                    k = check_line.split("=", 1)[0].strip()
-                    if k in removed:
-                        continue
-                    if k in updates:
-                        out_lines.append(f"{k}={updates[k]}\n")
-                        seen_keys.add(k)
-                        continue
-                out_lines.append(raw_line if raw_line.endswith("\n") else f"{raw_line}\n")
+    source_kv = _parse_simple_dotenv(src_dotenv_path)
+    stripped_keys = sorted(k for k in source_kv if k not in allowed_keys)
 
-    if out_lines and not out_lines[-1].endswith("\n"):
-        out_lines[-1] += "\n"
+    filtered_kv: dict[str, str] = {}
+    for k, v in source_kv.items():
+        if k in allowed_keys and k not in removed:
+            filtered_kv[k] = v
 
-    missing_updates = [(k, v) for k, v in updates.items() if k not in seen_keys and k not in removed]
-    if missing_updates:
-        if out_lines:
-            out_lines.append("\n# --- Auto-generated packaging profile overrides ---\n")
-        for k, v in missing_updates:
-            out_lines.append(f"{k}={v}\n")
+    for k, v in updates.items():
+        if k not in removed:
+            filtered_kv[k] = v
+
+    out_lines: list[str] = [
+        "# Auto-generated allowlisted runtime configuration (unrelated local keys stripped)\n",
+    ]
+    for k in sorted(filtered_kv):
+        out_lines.append(f"{k}={filtered_kv[k]}\n")
 
     os.makedirs(os.path.dirname(os.path.abspath(dst_dotenv_path)), exist_ok=True)
     with open(dst_dotenv_path, "w", encoding="utf-8") as f:
         f.writelines(out_lines)
+
+    return stripped_keys
 
 
 def _compile_single_module(
@@ -830,15 +851,16 @@ def _copy_profile_assets(
             env_updates["ONMYOJI_LOG_LEVEL"] = spec.default_log_level
 
         if os.path.isfile(src_dotenv) or env_updates:
-            rewrite_packaged_dotenv(
+            stripped_keys = rewrite_packaged_dotenv(
                 src_dotenv_path=src_dotenv,
                 dst_dotenv_path=dst_dotenv,
                 updates=env_updates,
                 remove_keys=env_removals,
             )
             print(
-                f"   [OK] Packaged {CONTENTS_DIR_NAME}/.env "
-                f"(overrides={env_updates or 'none'}, root .env untouched)."
+                f"   [OK] Packaged allowlisted {CONTENTS_DIR_NAME}/.env "
+                f"(overrides={env_updates or 'none'}, stripped_non_allowlisted={len(stripped_keys)}, "
+                "root .env untouched)."
             )
     else:
         _remove_path_safe(dst_dotenv)
@@ -962,6 +984,11 @@ def _verify_release_integrity(
         if not os.path.isfile(data_dotenv):
             raise AssertionError(f"Expected packaged .env missing: {data_dotenv}")
         packaged_kv = _parse_simple_dotenv(data_dotenv)
+        unexpected_keys = sorted(set(packaged_kv.keys()) - PACKAGED_DOTENV_ALLOWED_KEYS)
+        if unexpected_keys:
+            raise AssertionError(
+                f"CRITICAL: Non-allowlisted .env keys leaked into packaged data/.env: {unexpected_keys}"
+            )
         if spec.force_lite_engine and packaged_kv.get("FORCE_LITE_ENGINE") != "1":
             raise AssertionError("FORCE_LITE_ENGINE=1 missing from hardened-lite packaged data/.env")
         if spec.default_log_level and packaged_kv.get("ONMYOJI_LOG_LEVEL") != spec.default_log_level:

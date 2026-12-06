@@ -398,6 +398,138 @@ class TurnDetector:
                         return True
         return False
 
+    @staticmethod
+    def _estimate_button_pitch(
+        right_anchors: list[tuple[int, int, int]],
+        frame_w: int,
+    ) -> float:
+        """Estimates live horizontal inter-button spacing from adjacent right-side circles."""
+        default_dx = frame_w * 0.078
+        if len(right_anchors) < 2:
+            return default_dx
+        gaps = [
+            float(right_anchors[i + 1][0] - right_anchors[i][0])
+            for i in range(len(right_anchors) - 1)
+        ]
+        single_step_gaps = [g for g in gaps if (default_dx * 0.70) <= g <= (default_dx * 1.35)]
+        return float(np.median(single_step_gaps)) if single_step_gaps else default_dx
+
+    def _match_aligned_slot1_candidate(
+        self,
+        left_candidates: list[tuple[int, int, int]],
+        right_anchors: list[tuple[int, int, int]],
+        pitch_dx: float,
+        gx: np.ndarray,
+        gy: np.ndarray,
+        grad_mag: np.ndarray,
+        strip_x1: int,
+        strip_y1: int,
+    ) -> tuple[int, int, int] | None:
+        """Pathway 1: verifies a leftmost aligned circle already detected by full-bar HoughCircles."""
+        if not left_candidates or not right_anchors:
+            return None
+        expected_left_x = right_anchors[0][0] - pitch_dx
+        best_left = min(left_candidates, key=lambda c: abs(c[0] - expected_left_x))
+        lx, ly, lr = best_left
+        dist_to_anchor = float(right_anchors[0][0] - lx)
+        if not ((pitch_dx * 0.60) <= dist_to_anchor <= (pitch_dx * 1.45)):
+            return None
+
+        hit, min_q, med_rad = self._radial_ring_metrics(
+            gx, gy, grad_mag, lx - strip_x1, ly - strip_y1, lr
+        )
+        if (
+            hit >= self._SLOT1_ROW_RADIAL_HIT_MIN
+            and min_q >= 0.25
+            and med_rad >= self._SLOT1_ROW_RADIAL_MED_MIN
+        ):
+            return best_left
+        return None
+
+    def _probe_extrapolated_slot1(
+        self,
+        right_anchors: list[tuple[int, int, int]],
+        pitch_dx: float,
+        frame_w: int,
+        canon_cx: int,
+        gx: np.ndarray,
+        gy: np.ndarray,
+        grad_mag: np.ndarray,
+        strip_x1: int,
+        strip_y1: int,
+    ) -> tuple[int, int, int] | None:
+        """Pathway 2: vectorized geometry-guided radial bezel probe extrapolated from right anchors."""
+        sh, sw = grad_mag.shape[:2]
+        row_cy = int(round(float(np.median([c[1] for c in right_anchors]))))
+        row_r = int(round(float(np.median([c[2] for c in right_anchors]))))
+        leftmost_rx = right_anchors[0][0]
+
+        if int(frame_w * 0.768) <= leftmost_rx <= int(frame_w * 0.845):
+            target_cxs = [int(round(leftmost_rx - pitch_dx))]
+            if abs(target_cxs[0] - canon_cx) > max(12, int(row_r * 0.35)):
+                target_cxs.append(canon_cx)
+        else:
+            target_cxs = [canon_cx]
+            two_step_cx = int(round(leftmost_rx - 2.0 * pitch_dx))
+            if (
+                int(frame_w * 0.65) <= two_step_cx <= int(frame_w * 0.765)
+                and abs(two_step_cx - canon_cx) > max(12, int(row_r * 0.35))
+            ):
+                target_cxs.append(two_step_cx)
+
+        dx_span = max(8, int(round(row_r * 0.28)))
+        dx_step = max(2, dx_span // 4)
+        dy_step = max(2, int(round(row_r * 0.07)))
+        dr_step = max(2, int(round(row_r * 0.06)))
+
+        cand_cx_list = sorted(
+            {base_cx + dcx for base_cx in target_cxs for dcx in range(-dx_span, dx_span + 1, dx_step)}
+        )
+        cand_cy_arr = np.array([row_cy - dy_step, row_cy, row_cy + dy_step], dtype=np.float32)
+        cand_r_arr = np.array(
+            [max(10, row_r - dr_step), max(10, row_r), max(10, row_r + dr_step)], dtype=np.float32
+        )
+        cx_grid, cy_grid, r_grid = np.meshgrid(
+            np.array(cand_cx_list, dtype=np.float32), cand_cy_arr, cand_r_arr, indexing="ij"
+        )
+        cxs_f = cx_grid.reshape(-1)
+        cys_f = cy_grid.reshape(-1)
+        rs_f = r_grid.reshape(-1)
+
+        local_cx = cxs_f - float(strip_x1)
+        local_cy = cys_f - float(strip_y1)
+        px = np.rint(local_cx[:, None] + rs_f[:, None] * self._ring32_cos[None, :]).astype(np.int32)
+        py = np.rint(local_cy[:, None] + rs_f[:, None] * self._ring32_sin[None, :]).astype(np.int32)
+        valid_pts = (px >= 0) & (px < sw) & (py >= 0) & (py < sh)
+        valid_counts = np.count_nonzero(valid_pts, axis=1)
+
+        px_safe = np.clip(px, 0, sw - 1)
+        py_safe = np.clip(py, 0, sh - 1)
+        m = grad_mag[py_safe, px_safe]
+        abs_rad = np.abs(
+            gx[py_safe, px_safe] * self._ring32_cos[None, :]
+            + gy[py_safe, px_safe] * self._ring32_sin[None, :]
+        )
+        cos_align = abs_rad / (m + 1e-6)
+
+        hits = valid_pts & (m >= 32.0) & (cos_align >= 0.62)
+        denom = np.maximum(valid_counts.astype(np.float32), 1.0)
+        hit_fracs = np.sum(hits, axis=1).astype(np.float32) / denom
+        min_qs = np.min(np.mean(hits.reshape(-1, 4, 8), axis=2), axis=1)
+        proj_vals = np.where(valid_pts & (cos_align >= 0.60), np.minimum(abs_rad, 250.0), 0.0)
+        med_rads = np.median(proj_vals, axis=1)
+
+        scores = np.where(valid_counts >= 24, hit_fracs + (med_rads / 250.0), -1.0)
+        best_idx = int(np.argmax(scores))
+        if (
+            scores[best_idx] > 0.0
+            and float(hit_fracs[best_idx]) >= self._SLOT1_EXTRAP_RADIAL_HIT_MIN
+            and float(min_qs[best_idx]) >= self._SLOT1_EXTRAP_QUADRANT_MIN
+            and float(med_rads[best_idx]) >= self._SLOT1_EXTRAP_RADIAL_MED_MIN
+        ):
+            return (int(cxs_f[best_idx]), int(cys_f[best_idx]), int(rs_f[best_idx]))
+        return None
+
     def _detect_slot1_button(
         self,
         screen_color: np.ndarray,
@@ -428,115 +560,27 @@ class TurnDetector:
         gx = cv2.Sobel(strip_gray, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(strip_gray, cv2.CV_32F, 0, 1, ksize=3)
         grad_mag = np.hypot(gx, gy)
-        sh, sw = grad_mag.shape[:2]
 
         aligned = self._last_aligned_circles
         right_anchors = [c for c in aligned if c[0] >= int(w * 0.768)]
         left_candidates = [c for c in aligned if int(w * 0.655) <= c[0] < int(w * 0.768)]
+        pitch_dx = self._estimate_button_pitch(right_anchors, w)
 
-        # Estimate live button spacing from adjacent right-side circles (default ~0.078 * w)
-        default_dx = w * 0.078
-        pitch_dx = default_dx
-        if len(right_anchors) >= 2:
-            gaps = [
-                float(right_anchors[i + 1][0] - right_anchors[i][0])
-                for i in range(len(right_anchors) - 1)
-            ]
-            single_step_gaps = [g for g in gaps if (default_dx * 0.70) <= g <= (default_dx * 1.35)]
-            if single_step_gaps:
-                pitch_dx = float(np.median(single_step_gaps))
+        matched_left = self._match_aligned_slot1_candidate(
+            left_candidates, right_anchors, pitch_dx, gx, gy, grad_mag, strip_x1, strip_y1
+        )
+        if matched_left is not None:
+            return True, matched_left
 
-        # Pathway 1: Full-bar CLAHE HoughCircles already found an aligned circle in the `slot_1` zone
-        if left_candidates and right_anchors:
-            expected_left_x = right_anchors[0][0] - pitch_dx
-            best_left = min(left_candidates, key=lambda c: abs(c[0] - expected_left_x))
-            lx, ly, lr = best_left
-            dist_to_anchor = float(right_anchors[0][0] - lx)
-            if (pitch_dx * 0.60) <= dist_to_anchor <= (pitch_dx * 1.45):
-                hit, min_q, med_rad = self._radial_ring_metrics(
-                    gx, gy, grad_mag, lx - strip_x1, ly - strip_y1, lr
-                )
-                if (
-                    hit >= self._SLOT1_ROW_RADIAL_HIT_MIN
-                    and min_q >= 0.25
-                    and med_rad >= self._SLOT1_ROW_RADIAL_MED_MIN
-                ):
-                    return True, best_left
-
-        # Pathway 2: Vectorized geometry-guided radial bezel probe extrapolated from right-side anchors
         s1_rx1, s1_ry1, s1_rx2, s1_ry2 = self.PHYSICAL_SLOTS["slot_1"]
         canon_cx = int(round(w * (s1_rx1 + s1_rx2) * 0.5))
         canon_cy = int(round(h * (s1_ry1 + s1_ry2) * 0.5))
 
         if right_anchors:
-            row_cy = int(round(float(np.median([c[1] for c in right_anchors]))))
-            row_r = int(round(float(np.median([c[2] for c in right_anchors]))))
-            leftmost_rx = right_anchors[0][0]
-            if int(w * 0.768) <= leftmost_rx <= int(w * 0.845):
-                target_cxs = [int(round(leftmost_rx - pitch_dx))]
-                if abs(target_cxs[0] - canon_cx) > max(12, int(row_r * 0.35)):
-                    target_cxs.append(canon_cx)
-            else:
-                target_cxs = [canon_cx]
-                two_step_cx = int(round(leftmost_rx - 2.0 * pitch_dx))
-                if (
-                    int(w * 0.65) <= two_step_cx <= int(w * 0.765)
-                    and abs(two_step_cx - canon_cx) > max(12, int(row_r * 0.35))
-                ):
-                    target_cxs.append(two_step_cx)
-
-            dx_span = max(8, int(round(row_r * 0.28)))
-            dx_step = max(2, dx_span // 4)
-            dy_step = max(2, int(round(row_r * 0.07)))
-            dr_step = max(2, int(round(row_r * 0.06)))
-
-            cand_cx_list = sorted(
-                {base_cx + dcx for base_cx in target_cxs for dcx in range(-dx_span, dx_span + 1, dx_step)}
+            probed = self._probe_extrapolated_slot1(
+                right_anchors, pitch_dx, w, canon_cx, gx, gy, grad_mag, strip_x1, strip_y1
             )
-            cand_cy_arr = np.array([row_cy - dy_step, row_cy, row_cy + dy_step], dtype=np.float32)
-            cand_r_arr = np.array(
-                [max(10, row_r - dr_step), max(10, row_r), max(10, row_r + dr_step)], dtype=np.float32
-            )
-            cx_grid, cy_grid, r_grid = np.meshgrid(
-                np.array(cand_cx_list, dtype=np.float32), cand_cy_arr, cand_r_arr, indexing="ij"
-            )
-            cxs_f = cx_grid.reshape(-1)
-            cys_f = cy_grid.reshape(-1)
-            rs_f = r_grid.reshape(-1)
-
-            local_cx = cxs_f - float(strip_x1)
-            local_cy = cys_f - float(strip_y1)
-            px = np.rint(local_cx[:, None] + rs_f[:, None] * self._ring32_cos[None, :]).astype(np.int32)
-            py = np.rint(local_cy[:, None] + rs_f[:, None] * self._ring32_sin[None, :]).astype(np.int32)
-            valid_pts = (px >= 0) & (px < sw) & (py >= 0) & (py < sh)
-            valid_counts = np.count_nonzero(valid_pts, axis=1)
-
-            px_safe = np.clip(px, 0, sw - 1)
-            py_safe = np.clip(py, 0, sh - 1)
-            m = grad_mag[py_safe, px_safe]
-            abs_rad = np.abs(
-                gx[py_safe, px_safe] * self._ring32_cos[None, :]
-                + gy[py_safe, px_safe] * self._ring32_sin[None, :]
-            )
-            cos_align = abs_rad / (m + 1e-6)
-
-            hits = valid_pts & (m >= 32.0) & (cos_align >= 0.62)
-            denom = np.maximum(valid_counts.astype(np.float32), 1.0)
-            hit_fracs = np.sum(hits, axis=1).astype(np.float32) / denom
-            min_qs = np.min(np.mean(hits.reshape(-1, 4, 8), axis=2), axis=1)
-            proj_vals = np.where(valid_pts & (cos_align >= 0.60), np.minimum(abs_rad, 250.0), 0.0)
-            med_rads = np.median(proj_vals, axis=1)
-
-            scores = np.where(valid_counts >= 24, hit_fracs + (med_rads / 250.0), -1.0)
-            best_idx = int(np.argmax(scores))
-            if (
-                scores[best_idx] > 0.0
-                and float(hit_fracs[best_idx]) >= self._SLOT1_EXTRAP_RADIAL_HIT_MIN
-                and float(min_qs[best_idx]) >= self._SLOT1_EXTRAP_QUADRANT_MIN
-                and float(med_rads[best_idx]) >= self._SLOT1_EXTRAP_RADIAL_MED_MIN
-            ):
-                return True, (int(cxs_f[best_idx]), int(cys_f[best_idx]), int(rs_f[best_idx]))
-            return False, None
+            return (probed is not None), probed
 
         # Isolated call fallback (e.g., direct `get_skill_mapping()` call without prior `_eval_single_frame_turn`)
         x1, y1 = int(w * s1_rx1), int(h * s1_ry1)

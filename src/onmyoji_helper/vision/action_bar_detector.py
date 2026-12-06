@@ -14,8 +14,8 @@ from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI
 class ActionBarDetector:
     """Detects the active acting shikigami on the action bar using normalized template matching."""
 
-    # Calibrated threshold matching original battle-proven `daf2cea` (`0.15`), accounting for
-    # rectangular draft card portraits vs. circular butterfly-framed action-bar turn indicators.
+    # Calibrated confidence threshold (`0.15`), accounting for rectangular draft card
+    # portraits vs. circular butterfly-framed action-bar turn indicators.
     CONF_THRESHOLD: float = 0.15
 
     def __init__(self) -> None:

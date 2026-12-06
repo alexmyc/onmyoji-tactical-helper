@@ -408,27 +408,14 @@ class StateParser:
             return screen_width * 0.115
         return screen_width * 0.090
 
-    def parse_frame(
-        self,
-        my_draft: list[str],
-        opp_draft: list[str],
+    @staticmethod
+    def _filter_camp_boxes(
         yolo_boxes: list[dict[str, Any]],
         screen_width: int,
-        screen_height: int | None = None,
-        now: float | None = None,
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-        """Maps single-frame YOLO detections to ally and enemy slot state dictionaries."""
-        current_time = time.time() if now is None else float(now)
-        actual_h = (
-            screen_height
-            if (screen_height is not None and screen_height > 0)
-            else (int(screen_width * 0.5625) if screen_width > 0 else 0)
-        )
-
-        if screen_width > 0 and actual_h > 0:
-            self._rescale_baselines_if_resized(screen_width, actual_h)
-
-        # Enemy band: wide X (0.02..0.98) + realistic arena Y (0.12..0.68) rejects top banners & bottom skill bar
+        actual_h: int,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Filters and X-sorts raw YOLO detections into valid enemy and ally arena bands."""
+        # Enemy band: wide X (0.02..0.98) + realistic arena Y (0.12..0.68) rejects top banners & skill bar
         enemy_boxes = sorted(
             [
                 b
@@ -450,7 +437,14 @@ class StateParser:
             ],
             key=lambda b: float(b.get("cx", 0.0)),
         )
+        return enemy_boxes, ally_boxes
 
+    @staticmethod
+    def _init_camp_status(
+        my_draft: list[str],
+        opp_draft: list[str],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Builds default 5-slot alive/position status maps for ally and enemy camps."""
         my_status: dict[str, dict[str, Any]] = {
             f"Slot {i}": {
                 "name": my_draft[i - 1] if i - 1 < len(my_draft) else f"我方{i}號",
@@ -467,311 +461,344 @@ class StateParser:
             }
             for i in range(1, 6)
         }
+        return my_status, opp_status
 
-        if screen_width <= 0:
-            return my_status, opp_status
+    def _refresh_five_unit_baseline(
+        self,
+        boxes: list[dict[str, Any]],
+        slot_anchors: list[tuple[str, float]],
+        baseline: dict[str, tuple[float, float]],
+        smooth_pos: dict[str, tuple[float, float]],
+        screen_width: int,
+        actual_h: int,
+        is_enemy: bool,
+    ) -> bool:
+        """Refreshes canonical 5-unit camp baseline when all 5 detections form a coherent resting line."""
+        if not self._is_valid_five_unit_formation(boxes, screen_width, actual_h, is_enemy=is_enemy):
+            return False
 
-        # 1. Formation-coherent 5-unit canonical baseline refresh for BOTH Enemy and Ally camps!
-        #    Rejects mid-dash frames (`y_span` / `x_span` outliers) while snapping smooth_pos on large camera pans.
-        opp_five_refreshed = False
-        if self._is_valid_five_unit_formation(enemy_boxes, screen_width, actual_h, is_enemy=True):
+        if is_enemy or self.baseline_w <= 0:
             self.baseline_w, self.baseline_h = screen_width, actual_h
-            collective_shift = 0.0
-            if len(self.smooth_pos_opp) == 5:
-                collective_shift = sum(
-                    math.hypot(
-                        float(enemy_boxes[i]["cx"]) - self.smooth_pos_opp[self.OPP_SLOT_ANCHORS[i][0]][0],
-                        float(enemy_boxes[i]["cy"]) - self.smooth_pos_opp[self.OPP_SLOT_ANCHORS[i][0]][1],
-                    )
-                    for i in range(5)
-                ) / 5.0
-            for i, box in enumerate(enemy_boxes[:5]):
-                slot_name = self.OPP_SLOT_ANCHORS[i][0]
-                bx, by = float(box["cx"]), float(box["cy"])
-                self.baseline_opp[slot_name] = (bx, by)
-                if collective_shift > (screen_width * 0.03):
-                    self.smooth_pos_opp[slot_name] = (bx, by)
+
+        collective_shift = 0.0
+        if len(smooth_pos) == 5:
+            collective_shift = sum(
+                math.hypot(
+                    float(boxes[i]["cx"]) - smooth_pos[slot_anchors[i][0]][0],
+                    float(boxes[i]["cy"]) - smooth_pos[slot_anchors[i][0]][1],
+                )
+                for i in range(5)
+            ) / 5.0
+
+        for i, box in enumerate(boxes[:5]):
+            slot_name = slot_anchors[i][0]
+            bx, by = float(box["cx"]), float(box["cy"])
+            baseline[slot_name] = (bx, by)
+            if collective_shift > (screen_width * 0.03):
+                smooth_pos[slot_name] = (bx, by)
+
+        if is_enemy:
             self.is_opp_baseline_set = True
-            opp_five_refreshed = True
-
-        my_five_refreshed = False
-        if self._is_valid_five_unit_formation(ally_boxes, screen_width, actual_h, is_enemy=False):
-            if self.baseline_w <= 0:
-                self.baseline_w, self.baseline_h = screen_width, actual_h
-            collective_shift_my = 0.0
-            if len(self.smooth_pos_my) == 5:
-                collective_shift_my = sum(
-                    math.hypot(
-                        float(ally_boxes[i]["cx"]) - self.smooth_pos_my[self.MY_SLOT_ANCHORS[i][0]][0],
-                        float(ally_boxes[i]["cy"]) - self.smooth_pos_my[self.MY_SLOT_ANCHORS[i][0]][1],
-                    )
-                    for i in range(5)
-                ) / 5.0
-            for i, box in enumerate(ally_boxes[:5]):
-                slot_name = self.MY_SLOT_ANCHORS[i][0]
-                bx, by = float(box["cx"]), float(box["cy"])
-                self.baseline_my[slot_name] = (bx, by)
-                if collective_shift_my > (screen_width * 0.03):
-                    self.smooth_pos_my[slot_name] = (bx, by)
+        else:
             self.is_my_baseline_set = True
-            my_five_refreshed = True
+        return True
 
-        # 2. Rigid camera-pan pre-alignment + sanity-bounded 2D partial affine for BOTH camps
-        opp_ref_hints = self.smooth_pos_opp if self.smooth_pos_opp else self.baseline_opp
-        opp_aligned_hints = (
-            self.baseline_opp
-            if opp_five_refreshed
+    def _predict_camp_positions(
+        self,
+        boxes: list[dict[str, Any]],
+        slot_anchors: list[tuple[str, float]],
+        baseline: dict[str, tuple[float, float]],
+        smooth_pos: dict[str, tuple[float, float]],
+        last_seen: dict[str, float],
+        current_time: float,
+        grace_period: float,
+        screen_width: int,
+        actual_h: int,
+        five_refreshed: bool,
+    ) -> tuple[dict[str, tuple[float, float]], dict[str, tuple[float, float]], bool]:
+        """Computes rigid camera-pan pre-alignment hints and sanity-bounded 2D affine predictions."""
+        ref_hints = smooth_pos if smooth_pos else baseline
+        aligned_hints = (
+            baseline
+            if five_refreshed
             else self._compute_rigid_shift_hints(
-                enemy_boxes,
-                self.OPP_SLOT_ANCHORS,
-                opp_ref_hints,
+                boxes,
+                slot_anchors,
+                ref_hints,
                 screen_width,
                 actual_h,
-                self.last_seen_opp,
+                last_seen,
                 current_time,
-                self.OPP_GRACE_PERIOD,
+                grace_period,
             )
         )
-        predicted_opp_pos: dict[str, tuple[float, float]] = {}
-        affine_opp_used = False
-        if len(self.baseline_opp) >= 3:
-            predicted_opp_pos, affine_opp_used = self._estimate_affine_predictions(
-                enemy_boxes,
-                self.baseline_opp,
+        predicted_pos: dict[str, tuple[float, float]] = {}
+        affine_used = False
+        if len(baseline) >= 3:
+            predicted_pos, affine_used = self._estimate_affine_predictions(
+                boxes,
+                baseline,
                 screen_width * 0.115,
                 screen_width=screen_width,
-                match_hints=opp_aligned_hints,
+                match_hints=aligned_hints,
             )
+        return aligned_hints, predicted_pos, affine_used
 
-        my_ref_hints = self.smooth_pos_my if self.smooth_pos_my else self.baseline_my
-        my_aligned_hints = (
-            self.baseline_my
-            if my_five_refreshed
-            else self._compute_rigid_shift_hints(
-                ally_boxes,
-                self.MY_SLOT_ANCHORS,
-                my_ref_hints,
-                screen_width,
-                actual_h,
-                self.last_seen_my,
-                current_time,
-                self.MY_GRACE_PERIOD,
-            )
-        )
-        predicted_my_pos: dict[str, tuple[float, float]] = {}
-        affine_my_used = False
-        if len(self.baseline_my) >= 3:
-            predicted_my_pos, affine_my_used = self._estimate_affine_predictions(
-                ally_boxes,
-                self.baseline_my,
-                screen_width * 0.115,
-                screen_width=screen_width,
-                match_hints=my_aligned_hints,
-            )
-
-        # 3. Exact order-preserving Enemy slot assignment + velocity-adaptive EMA
-        #    Exclude genuinely defeated slots (previously seen, now expired >= grace_period) when
-        #    visible boxes fit inside the remaining non-defeated slots, preventing dead-slot stealing!
-        opp_defeated_slots = {
+    def _assign_camp_slots(
+        self,
+        boxes: list[dict[str, Any]],
+        slot_anchors: list[tuple[str, float]],
+        status_dict: dict[str, dict[str, Any]],
+        baseline: dict[str, tuple[float, float]],
+        smooth_pos: dict[str, tuple[float, float]],
+        last_seen: dict[str, float],
+        predicted_pos: dict[str, tuple[float, float]],
+        aligned_hints: dict[str, tuple[float, float]],
+        current_time: float,
+        grace_period: float,
+        screen_width: int,
+        actual_h: int,
+        five_refreshed: bool,
+        is_enemy: bool,
+        base_alpha: float,
+    ) -> tuple[set[str], set[int], list[float]]:
+        """Assigns detections to camp slots via exact order-preserving DP and velocity-adaptive EMA."""
+        # Exclude genuinely defeated slots when visible boxes fit inside remaining non-defeated slots
+        defeated_slots = {
             s
-            for s, ts in self.last_seen_opp.items()
-            if ts > 0.0 and (current_time - ts) >= self.OPP_GRACE_PERIOD
+            for s, ts in last_seen.items()
+            if ts > 0.0 and (current_time - ts) >= grace_period
         }
-        opp_exclude_defeated = (
-            not opp_five_refreshed
-            and bool(opp_defeated_slots)
-            and len(enemy_boxes) <= (5 - len(opp_defeated_slots))
+        exclude_defeated = (
+            not five_refreshed
+            and bool(defeated_slots)
+            and len(boxes) <= (5 - len(defeated_slots))
         )
-        opp_slot_targets: list[tuple[str, float, float, float, bool]] = []
-        for slot_idx, (slot_name, anchor_ratio) in enumerate(self.OPP_SLOT_ANCHORS):
-            if opp_exclude_defeated and slot_name in opp_defeated_slots:
+
+        slot_targets: list[tuple[str, float, float, float, bool]] = []
+        for slot_idx, (slot_name, anchor_ratio) in enumerate(slot_anchors):
+            if exclude_defeated and slot_name in defeated_slots:
                 continue
             target_pos = (
-                predicted_opp_pos.get(slot_name)
-                or opp_aligned_hints.get(slot_name)
-                or self.smooth_pos_opp.get(slot_name)
-                or self.baseline_opp.get(slot_name)
+                predicted_pos.get(slot_name)
+                or aligned_hints.get(slot_name)
+                or smooth_pos.get(slot_name)
+                or baseline.get(slot_name)
             )
             tx = target_pos[0] if target_pos else (anchor_ratio * screen_width)
             ty = target_pos[1] if target_pos else 0.0
-            slot_radius = self._opp_slot_radius(slot_idx, tx, screen_width)
-            opp_slot_targets.append((slot_name, tx, ty, slot_radius, target_pos is not None))
+            slot_radius = (
+                self._opp_slot_radius(slot_idx, tx, screen_width)
+                if is_enemy
+                else self._ally_slot_radius(slot_idx, screen_width)
+            )
+            slot_targets.append((slot_name, tx, ty, slot_radius, target_pos is not None))
 
-        opp_matches = self._solve_order_preserving_assignment(opp_slot_targets, enemy_boxes)
-        assigned_opp_slots: set[str] = set()
-        assigned_opp_boxes: set[int] = set()
-        opp_residuals: list[float] = []
+        matches = self._solve_order_preserving_assignment(slot_targets, boxes)
+        assigned_slots: set[str] = set()
+        assigned_boxes: set[int] = set()
+        residuals: list[float] = []
 
-        for slot_name, b_idx, m_dist in opp_matches:
-            assigned_opp_slots.add(slot_name)
-            assigned_opp_boxes.add(b_idx)
-            opp_residuals.append(m_dist)
-            box = enemy_boxes[b_idx]
-            raw_ox, raw_oy = float(box["cx"]), float(box["cy"])
-            if slot_name in self.smooth_pos_opp:
-                old_ox, old_oy = self.smooth_pos_opp[slot_name]
-                delta_px = math.hypot(raw_ox - old_ox, raw_oy - old_oy)
-                alpha = self._adaptive_ema_alpha(delta_px, base_alpha=0.40)
-                sm_ox = alpha * raw_ox + (1.0 - alpha) * old_ox
-                sm_oy = alpha * raw_oy + (1.0 - alpha) * old_oy
+        for slot_name, b_idx, m_dist in matches:
+            assigned_slots.add(slot_name)
+            assigned_boxes.add(b_idx)
+            residuals.append(m_dist)
+            box = boxes[b_idx]
+            raw_x, raw_y = float(box["cx"]), float(box["cy"])
+            if slot_name in smooth_pos:
+                old_x, old_y = smooth_pos[slot_name]
+                delta_px = math.hypot(raw_x - old_x, raw_y - old_y)
+                alpha = self._adaptive_ema_alpha(delta_px, base_alpha=base_alpha)
+                sm_x = alpha * raw_x + (1.0 - alpha) * old_x
+                sm_y = alpha * raw_y + (1.0 - alpha) * old_y
             else:
-                sm_ox, sm_oy = raw_ox, raw_oy
-            self.smooth_pos_opp[slot_name] = (sm_ox, sm_oy)
-            if slot_name not in self.baseline_opp:
+                sm_x, sm_y = raw_x, raw_y
+
+            smooth_pos[slot_name] = (sm_x, sm_y)
+            if slot_name not in baseline:
                 if self.baseline_w <= 0:
                     self.baseline_w, self.baseline_h = screen_width, actual_h
-                self.baseline_opp[slot_name] = (sm_ox, sm_oy)
-            opp_status[slot_name]["alive"] = True
-            opp_status[slot_name]["pos"] = (int(round(sm_ox)), int(round(sm_oy)))
-            self.last_seen_opp[slot_name] = current_time
+                baseline[slot_name] = (sm_x, sm_y)
+            status_dict[slot_name]["alive"] = True
+            status_dict[slot_name]["pos"] = (int(round(sm_x)), int(round(sm_y)))
+            last_seen[slot_name] = current_time
 
-        # Dynamic Edge-Slot Backfill for Enemy outer slots revealed later
-        if assigned_opp_slots and len(assigned_opp_boxes) < len(enemy_boxes) and len(assigned_opp_slots) < 5:
-            assigned_xs = [float(enemy_boxes[i]["cx"]) for i in assigned_opp_boxes]
-            min_assigned_x = min(assigned_xs)
-            max_assigned_x = max(assigned_xs)
-            min_sep = screen_width * 0.035
+        return assigned_slots, assigned_boxes, residuals
 
-            unassigned_left = [
-                i
-                for i in range(len(enemy_boxes))
-                if i not in assigned_opp_boxes and float(enemy_boxes[i]["cx"]) <= (min_assigned_x - min_sep)
+    def _backfill_enemy_edge_slots(
+        self,
+        enemy_boxes: list[dict[str, Any]],
+        opp_status: dict[str, dict[str, Any]],
+        assigned_opp_slots: set[str],
+        assigned_opp_boxes: set[int],
+        screen_width: int,
+        current_time: float,
+    ) -> None:
+        """Dynamically backfills outer left/right enemy slots revealed after partial initialization."""
+        if not (assigned_opp_slots and len(assigned_opp_boxes) < len(enemy_boxes) and len(assigned_opp_slots) < 5):
+            return
+
+        assigned_xs = [float(enemy_boxes[i]["cx"]) for i in assigned_opp_boxes]
+        min_assigned_x = min(assigned_xs)
+        max_assigned_x = max(assigned_xs)
+        min_sep = screen_width * 0.035
+
+        unassigned_left = [
+            i
+            for i in range(len(enemy_boxes))
+            if i not in assigned_opp_boxes and float(enemy_boxes[i]["cx"]) <= (min_assigned_x - min_sep)
+        ]
+        if unassigned_left:
+            first_assigned_ord = min(
+                idx for idx, (s, _) in enumerate(self.OPP_SLOT_ANCHORS) if s in assigned_opp_slots
+            )
+            missing_left_slots = [
+                self.OPP_SLOT_ANCHORS[idx][0]
+                for idx in range(first_assigned_ord - 1, -1, -1)
+                if self.OPP_SLOT_ANCHORS[idx][0] not in assigned_opp_slots
             ]
-            if unassigned_left:
-                first_assigned_ord = min(
-                    idx for idx, (s, _) in enumerate(self.OPP_SLOT_ANCHORS) if s in assigned_opp_slots
-                )
-                missing_left_slots = [
-                    self.OPP_SLOT_ANCHORS[idx][0]
-                    for idx in range(first_assigned_ord - 1, -1, -1)
-                    if self.OPP_SLOT_ANCHORS[idx][0] not in assigned_opp_slots
-                ]
-                for b_idx, slot_name in zip(reversed(unassigned_left), missing_left_slots, strict=False):
-                    bx, by = float(enemy_boxes[b_idx]["cx"]), float(enemy_boxes[b_idx]["cy"])
-                    assigned_opp_slots.add(slot_name)
-                    assigned_opp_boxes.add(b_idx)
-                    self.baseline_opp[slot_name] = (bx, by)
-                    self.smooth_pos_opp[slot_name] = (bx, by)
-                    opp_status[slot_name]["alive"] = True
-                    opp_status[slot_name]["pos"] = (int(round(bx)), int(round(by)))
-                    self.last_seen_opp[slot_name] = current_time
+            for b_idx, slot_name in zip(reversed(unassigned_left), missing_left_slots, strict=False):
+                bx, by = float(enemy_boxes[b_idx]["cx"]), float(enemy_boxes[b_idx]["cy"])
+                assigned_opp_slots.add(slot_name)
+                assigned_opp_boxes.add(b_idx)
+                self.baseline_opp[slot_name] = (bx, by)
+                self.smooth_pos_opp[slot_name] = (bx, by)
+                opp_status[slot_name]["alive"] = True
+                opp_status[slot_name]["pos"] = (int(round(bx)), int(round(by)))
+                self.last_seen_opp[slot_name] = current_time
 
-            unassigned_right = [
-                i
-                for i in range(len(enemy_boxes))
-                if i not in assigned_opp_boxes and float(enemy_boxes[i]["cx"]) >= (max_assigned_x + min_sep)
+        unassigned_right = [
+            i
+            for i in range(len(enemy_boxes))
+            if i not in assigned_opp_boxes and float(enemy_boxes[i]["cx"]) >= (max_assigned_x + min_sep)
+        ]
+        if unassigned_right:
+            last_assigned_ord = max(
+                idx for idx, (s, _) in enumerate(self.OPP_SLOT_ANCHORS) if s in assigned_opp_slots
+            )
+            missing_right_slots = [
+                self.OPP_SLOT_ANCHORS[idx][0]
+                for idx in range(last_assigned_ord + 1, len(self.OPP_SLOT_ANCHORS))
+                if self.OPP_SLOT_ANCHORS[idx][0] not in assigned_opp_slots
             ]
-            if unassigned_right:
-                last_assigned_ord = max(
-                    idx for idx, (s, _) in enumerate(self.OPP_SLOT_ANCHORS) if s in assigned_opp_slots
-                )
-                missing_right_slots = [
-                    self.OPP_SLOT_ANCHORS[idx][0]
-                    for idx in range(last_assigned_ord + 1, len(self.OPP_SLOT_ANCHORS))
-                    if self.OPP_SLOT_ANCHORS[idx][0] not in assigned_opp_slots
-                ]
-                for b_idx, slot_name in zip(unassigned_right, missing_right_slots, strict=False):
-                    bx, by = float(enemy_boxes[b_idx]["cx"]), float(enemy_boxes[b_idx]["cy"])
-                    assigned_opp_slots.add(slot_name)
-                    assigned_opp_boxes.add(b_idx)
-                    self.baseline_opp[slot_name] = (bx, by)
-                    self.smooth_pos_opp[slot_name] = (bx, by)
-                    opp_status[slot_name]["alive"] = True
-                    opp_status[slot_name]["pos"] = (int(round(bx)), int(round(by)))
-                    self.last_seen_opp[slot_name] = current_time
+            for b_idx, slot_name in zip(unassigned_right, missing_right_slots, strict=False):
+                bx, by = float(enemy_boxes[b_idx]["cx"]), float(enemy_boxes[b_idx]["cy"])
+                assigned_opp_slots.add(slot_name)
+                assigned_opp_boxes.add(b_idx)
+                self.baseline_opp[slot_name] = (bx, by)
+                self.smooth_pos_opp[slot_name] = (bx, by)
+                opp_status[slot_name]["alive"] = True
+                opp_status[slot_name]["pos"] = (int(round(bx)), int(round(by)))
+                self.last_seen_opp[slot_name] = current_time
 
+    @staticmethod
+    def _apply_grace_recovery(
+        status_dict: dict[str, dict[str, Any]],
+        last_seen: dict[str, float],
+        predicted_pos: dict[str, tuple[float, float]],
+        aligned_hints: dict[str, tuple[float, float]],
+        smooth_pos: dict[str, tuple[float, float]],
+        baseline: dict[str, tuple[float, float]],
+        current_time: float,
+        grace_period: float,
+    ) -> None:
+        """Restores temporarily occluded units within `grace_period` using affine/EMA/baseline fallbacks."""
+        for slot_name, info in status_dict.items():
+            if not info["alive"]:
+                last_time = last_seen.get(slot_name, 0.0)
+                if last_time > 0.0 and (current_time - last_time < grace_period):
+                    info["alive"] = True
+                    fallback_pos = (
+                        predicted_pos.get(slot_name)
+                        or aligned_hints.get(slot_name)
+                        or smooth_pos.get(slot_name)
+                        or baseline.get(slot_name)
+                    )
+                    if fallback_pos is not None:
+                        info["pos"] = (int(round(fallback_pos[0])), int(round(fallback_pos[1])))
+
+    def parse_frame(
+        self,
+        my_draft: list[str],
+        opp_draft: list[str],
+        yolo_boxes: list[dict[str, Any]],
+        screen_width: int,
+        screen_height: int | None = None,
+        now: float | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Maps single-frame YOLO detections to ally and enemy slot state dictionaries."""
+        current_time = time.time() if now is None else float(now)
+        actual_h = (
+            screen_height
+            if (screen_height is not None and screen_height > 0)
+            else (int(screen_width * 0.5625) if screen_width > 0 else 0)
+        )
+
+        if screen_width > 0 and actual_h > 0:
+            self._rescale_baselines_if_resized(screen_width, actual_h)
+
+        enemy_boxes, ally_boxes = self._filter_camp_boxes(yolo_boxes, screen_width, actual_h)
+        my_status, opp_status = self._init_camp_status(my_draft, opp_draft)
+        if screen_width <= 0:
+            return my_status, opp_status
+
+        # 1. Formation-coherent 5-unit canonical baseline refresh for both camps
+        opp_five_refreshed = self._refresh_five_unit_baseline(
+            enemy_boxes, self.OPP_SLOT_ANCHORS, self.baseline_opp, self.smooth_pos_opp,
+            screen_width, actual_h, is_enemy=True,
+        )
+        my_five_refreshed = self._refresh_five_unit_baseline(
+            ally_boxes, self.MY_SLOT_ANCHORS, self.baseline_my, self.smooth_pos_my,
+            screen_width, actual_h, is_enemy=False,
+        )
+
+        # 2. Rigid camera-pan pre-alignment + sanity-bounded 2D partial affine predictions
+        opp_aligned_hints, predicted_opp_pos, affine_opp_used = self._predict_camp_positions(
+            enemy_boxes, self.OPP_SLOT_ANCHORS, self.baseline_opp, self.smooth_pos_opp,
+            self.last_seen_opp, current_time, self.OPP_GRACE_PERIOD,
+            screen_width, actual_h, opp_five_refreshed,
+        )
+        my_aligned_hints, predicted_my_pos, affine_my_used = self._predict_camp_positions(
+            ally_boxes, self.MY_SLOT_ANCHORS, self.baseline_my, self.smooth_pos_my,
+            self.last_seen_my, current_time, self.MY_GRACE_PERIOD,
+            screen_width, actual_h, my_five_refreshed,
+        )
+
+        # 3. Exact order-preserving DP slot assignment + velocity-adaptive EMA + edge backfill
+        assigned_opp_slots, assigned_opp_boxes, opp_residuals = self._assign_camp_slots(
+            enemy_boxes, self.OPP_SLOT_ANCHORS, opp_status, self.baseline_opp, self.smooth_pos_opp,
+            self.last_seen_opp, predicted_opp_pos, opp_aligned_hints, current_time,
+            self.OPP_GRACE_PERIOD, screen_width, actual_h, opp_five_refreshed,
+            is_enemy=True, base_alpha=0.40,
+        )
+        self._backfill_enemy_edge_slots(
+            enemy_boxes, opp_status, assigned_opp_slots, assigned_opp_boxes, screen_width, current_time
+        )
         if len(self.baseline_opp) == 5:
             if self.baseline_w <= 0:
                 self.baseline_w, self.baseline_h = screen_width, actual_h
             self.is_opp_baseline_set = True
 
-        # 4. Exact order-preserving Ally slot assignment + velocity-adaptive EMA
-        my_defeated_slots = {
-            s
-            for s, ts in self.last_seen_my.items()
-            if ts > 0.0 and (current_time - ts) >= self.MY_GRACE_PERIOD
-        }
-        my_exclude_defeated = (
-            not my_five_refreshed
-            and bool(my_defeated_slots)
-            and len(ally_boxes) <= (5 - len(my_defeated_slots))
+        _, assigned_my_boxes, my_residuals = self._assign_camp_slots(
+            ally_boxes, self.MY_SLOT_ANCHORS, my_status, self.baseline_my, self.smooth_pos_my,
+            self.last_seen_my, predicted_my_pos, my_aligned_hints, current_time,
+            self.MY_GRACE_PERIOD, screen_width, actual_h, my_five_refreshed,
+            is_enemy=False, base_alpha=0.30,
         )
-        my_slot_targets: list[tuple[str, float, float, float, bool]] = []
-        for slot_idx, (slot_name, anchor_ratio) in enumerate(self.MY_SLOT_ANCHORS):
-            if my_exclude_defeated and slot_name in my_defeated_slots:
-                continue
-            target_pos = (
-                predicted_my_pos.get(slot_name)
-                or my_aligned_hints.get(slot_name)
-                or self.smooth_pos_my.get(slot_name)
-                or self.baseline_my.get(slot_name)
-            )
-            tx = target_pos[0] if target_pos else (anchor_ratio * screen_width)
-            ty = target_pos[1] if target_pos else 0.0
-            slot_radius = self._ally_slot_radius(slot_idx, screen_width)
-            my_slot_targets.append((slot_name, tx, ty, slot_radius, target_pos is not None))
-
-        my_matches = self._solve_order_preserving_assignment(my_slot_targets, ally_boxes)
-        assigned_my_slots: set[str] = set()
-        assigned_my_boxes: set[int] = set()
-        my_residuals: list[float] = []
-
-        for slot_name, b_idx, m_dist in my_matches:
-            assigned_my_slots.add(slot_name)
-            assigned_my_boxes.add(b_idx)
-            my_residuals.append(m_dist)
-            box = ally_boxes[b_idx]
-            raw_cx, raw_cy = float(box["cx"]), float(box["cy"])
-            if slot_name in self.smooth_pos_my:
-                old_cx, old_cy = self.smooth_pos_my[slot_name]
-                delta_px = math.hypot(raw_cx - old_cx, raw_cy - old_cy)
-                alpha = self._adaptive_ema_alpha(delta_px, base_alpha=0.30)
-                sm_cx = alpha * raw_cx + (1.0 - alpha) * old_cx
-                sm_cy = alpha * raw_cy + (1.0 - alpha) * old_cy
-            else:
-                sm_cx, sm_cy = raw_cx, raw_cy
-            self.smooth_pos_my[slot_name] = (sm_cx, sm_cy)
-            if slot_name not in self.baseline_my:
-                if self.baseline_w <= 0:
-                    self.baseline_w, self.baseline_h = screen_width, actual_h
-                self.baseline_my[slot_name] = (sm_cx, sm_cy)
-            my_status[slot_name]["alive"] = True
-            my_status[slot_name]["pos"] = (int(round(sm_cx)), int(round(sm_cy)))
-            self.last_seen_my[slot_name] = current_time
-
         if len(self.baseline_my) == 5:
             if self.baseline_w <= 0:
                 self.baseline_w, self.baseline_h = screen_width, actual_h
             self.is_my_baseline_set = True
 
-        # 5. Symmetric temporal grace period recovery for BOTH enemy and ally units during VFX occlusions
-        for slot_name, info in opp_status.items():
-            if not info["alive"]:
-                last_time = self.last_seen_opp.get(slot_name, 0.0)
-                if last_time > 0.0 and (current_time - last_time < self.OPP_GRACE_PERIOD):
-                    info["alive"] = True
-                    fallback_pos = (
-                        predicted_opp_pos.get(slot_name)
-                        or opp_aligned_hints.get(slot_name)
-                        or self.smooth_pos_opp.get(slot_name)
-                        or self.baseline_opp.get(slot_name)
-                    )
-                    if fallback_pos is not None:
-                        info["pos"] = (int(round(fallback_pos[0])), int(round(fallback_pos[1])))
-
-        for slot_name, info in my_status.items():
-            if not info["alive"]:
-                last_time = self.last_seen_my.get(slot_name, 0.0)
-                if last_time > 0.0 and (current_time - last_time < self.MY_GRACE_PERIOD):
-                    info["alive"] = True
-                    fallback_pos = (
-                        predicted_my_pos.get(slot_name)
-                        or my_aligned_hints.get(slot_name)
-                        or self.smooth_pos_my.get(slot_name)
-                        or self.baseline_my.get(slot_name)
-                    )
-                    if fallback_pos is not None:
-                        info["pos"] = (int(round(fallback_pos[0])), int(round(fallback_pos[1])))
+        # 4. Symmetric temporal grace period recovery for both camps during VFX occlusions
+        self._apply_grace_recovery(
+            opp_status, self.last_seen_opp, predicted_opp_pos, opp_aligned_hints,
+            self.smooth_pos_opp, self.baseline_opp, current_time, self.OPP_GRACE_PERIOD,
+        )
+        self._apply_grace_recovery(
+            my_status, self.last_seen_my, predicted_my_pos, my_aligned_hints,
+            self.smooth_pos_my, self.baseline_my, current_time, self.MY_GRACE_PERIOD,
+        )
 
         self.last_parse_stats = {
             "opp_boxes": len(enemy_boxes),
@@ -791,5 +818,4 @@ class StateParser:
             "opp_five_refreshed": opp_five_refreshed,
             "my_five_refreshed": my_five_refreshed,
         }
-
         return my_status, opp_status

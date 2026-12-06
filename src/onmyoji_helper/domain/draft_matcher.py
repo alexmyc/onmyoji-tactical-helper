@@ -1,8 +1,7 @@
 """Precision Shikigami Draft OCR Matcher for Onmyoji Tactical Helper.
 
-Adapts proven anti-collision matching strategies from `Bilibili spider` for the live
-*Onmyoji* desktop client while adding safe 1-character OCR glyph-confusion rescue for
-long stylized calligraphy names:
+Provides anti-collision matching strategies for live *Onmyoji* desktop draft frames while
+adding safe 1-character OCR glyph-confusion rescue for long stylized calligraphy names:
 1. Punctuation/whitespace stripping (`_CLEAN_RE`) + CJK variant normalization (`鳯` -> `鳳`).
 2. UI noise exact rejection (`UI_NOISE_EXACT`) & Ban-banner boilerplate stripping.
 3. Exact full-name -> exact multi-char short -> strict standalone single-char guard
