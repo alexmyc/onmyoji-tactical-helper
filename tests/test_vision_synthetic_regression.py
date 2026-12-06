@@ -663,3 +663,67 @@ def test_dark_roi_rescue_vertical_box_merging_and_flicker_resilient_temporal_vot
     opp3, _, _ = scanner.scan_draft_rois(frame, None, True, False, False, now=11.6)
     assert [r[1] for r in opp3] == ["季"]  # 2nd vote within 3.0s confirms cleanly!
 
+
+def test_unified_ban_semantic_split_wide_ally_pick_and_low_conf_fuzzy_rescue() -> None:
+    """Verifies unified upper-frame Ban semantic split, elimination of the 0.26..0.44 ally blind zone,
+    world-chat marquee filtering, merged-first vertical ordering, and 0.28..0.42 fuzzy rescue."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+
+    # 1. merge_vertical_ocr_boxes places assembled full vertical name BEFORE raw sub-fragments
+    split_vert = [
+        ([[60.0, 20.0], [92.0, 20.0], [92.0, 48.0], [60.0, 48.0]], "大夜摩", 0.60),
+        ([[60.0, 52.0], [92.0, 52.0], [92.0, 82.0], [60.0, 82.0]], "天閻魔", 0.62),
+    ]
+    merged_vert = merge_vertical_ocr_boxes(split_vert)
+    assert merged_vert[0][1] == "大夜摩天閻魔"
+
+    # 2. Ban Phase: semantic cues isolate '我方禁選'+'不知火' on the left from '敵方禁選'+split '封陽君' on the right
+    phase_idx = [0]
+
+    def fake_unified_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        phase_idx[0] += 1
+        ih, iw = img.shape[:2]
+        if phase_idx[0] == 1:
+            return (
+                [
+                    ([[iw * 0.14, ih * 0.20], [iw * 0.24, ih * 0.20], [iw * 0.24, ih * 0.28], [iw * 0.14, ih * 0.28]], "我方禁選", 0.92),
+                    ([[iw * 0.15, ih * 0.32], [iw * 0.24, ih * 0.32], [iw * 0.24, ih * 0.42], [iw * 0.15, ih * 0.42]], "不知火", 0.94),
+                    ([[iw * 0.54, ih * 0.20], [iw * 0.64, ih * 0.20], [iw * 0.64, ih * 0.28], [iw * 0.54, ih * 0.28]], "敵方禁選", 0.95),
+                    ([[iw * 0.56, ih * 0.32], [iw * 0.59, ih * 0.32], [iw * 0.59, ih * 0.38], [iw * 0.56, ih * 0.38]], "封", 0.55),
+                    ([[iw * 0.56, ih * 0.40], [iw * 0.59, ih * 0.40], [iw * 0.59, ih * 0.46], [iw * 0.56, ih * 0.46]], "陽君", 0.58),
+                ],
+                None,
+            )
+        # Pick Phase (Frames 2 & 3):
+        # - Top world-chat marquee at y=0.02*h ('鴻運當頭抽中八岐大蛇') MUST be ignored
+        # - Ally pick at cx=0.35*w (previously inside 0.26..0.44 blind zone!) MUST be captured
+        # - Enemy stylized 1-char typo '大夜摩天間魔' @ 0.34 MUST be rescued on Frame 2 via 3.0s fuzzy vote
+        return (
+            [
+                ([[iw * 0.58, 12.0], [iw * 0.80, 12.0], [iw * 0.80, 22.0], [iw * 0.58, 22.0]], "鴻運當頭抽中八岐大蛇", 0.95),
+                ([[iw * 0.32, ih * 0.45], [iw * 0.38, ih * 0.45], [iw * 0.38, ih * 0.55], [iw * 0.32, ih * 0.55]], "須佐之男", 0.91),
+                ([[iw * 0.68, ih * 0.45], [iw * 0.78, ih * 0.45], [iw * 0.78, ih * 0.55], [iw * 0.68, ih * 0.55]], "大夜摩天間魔", 0.34),
+            ],
+            None,
+        )
+
+    scanner = DraftOcrScanner(ocr_callable=fake_unified_ocr, known_tokens=repo.known_ocr_tokens)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    ban_opp, ban_my, _ = scanner.scan_draft_rois(frame, None, True, False, False, now=1.0)
+    assert "封陽君" in [r[1] for r in ban_opp]
+    assert "不知火" not in [r[1] for r in ban_opp]
+    assert "不知火" in [r[1] for r in ban_my]
+
+    # Pick Frame 1: wide ally pick captured immediately; world-chat marquee filtered; 0.34 fuzzy enemy held (1/2)
+    pick_opp_1, pick_my_1, _ = scanner.scan_draft_rois(frame, None, True, True, False, now=2.0)
+    assert "須佐之男" in [r[1] for r in pick_my_1]
+    assert all("八岐大蛇" not in str(r[1]) for r in pick_opp_1)
+    assert pick_opp_1 == []
+
+    # Pick Frame 2: pending fuzzy enemy vote bypasses static gate and confirms on 2nd scan!
+    pick_opp_2, pick_my_2, _ = scanner.scan_draft_rois(frame, None, True, True, False, now=2.8)
+    assert "須佐之男" in [r[1] for r in pick_my_2]
+    assert [r[1] for r in pick_opp_2] == ["大夜摩天間魔"]
+

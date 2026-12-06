@@ -46,9 +46,9 @@ from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
 if TYPE_CHECKING:
     from onmyoji_helper.app.battle_coordinator import AITacticalManager
 
-INTERVAL_SLEEP_MODE: float = 2.5
-INTERVAL_BAN_WAIT: float = 0.9
-INTERVAL_ACTIVE_MODE: float = 1.3
+INTERVAL_SLEEP_MODE: float = 1.2
+INTERVAL_BAN_WAIT: float = 0.5
+INTERVAL_ACTIVE_MODE: float = 0.7
 INTERVAL_IN_BATTLE_MODE: float = 4.5
 
 

@@ -9,6 +9,7 @@ two-tier confidence verification.
 """
 
 import logging
+import math
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -19,6 +20,7 @@ import numpy as np
 
 from onmyoji_helper.domain.draft_matcher import (
     clean_ocr_text,
+    levenshtein_within_one,
     strip_ban_ui_phrases,
 )
 
@@ -34,20 +36,24 @@ UPSCALED_OPP_ROI_HEIGHT: int = 400
 MAX_TARGET_OPP_ROI_HEIGHT: int = 460
 DOWNSCALED_OPP_ROI_HEIGHT: int = 440
 
-OCR_FALLBACK_INTERVAL: float = 1.2
+OCR_FALLBACK_INTERVAL: float = 1.0
 IN_BATTLE_DIFF_INTERVAL: float = 4.5
 POST_PICK_BAN_SCAN_SEC: float = 25.0
 TOP_BAN_PAD_PX: int = 10
 STITCH_GAP_PX: int = 12
-DRAFT_MEAN_DIFF_THRESH: float = 3.2
-DRAFT_PEAK_DIFF_THRESH: float = 12.0
-DRAFT_GRID_DIFF_THRESH: float = 2.0
-DRAFT_GRID_CHANGED_RATIO: float = 0.022
+DRAFT_MEAN_DIFF_THRESH: float = 3.0
+DRAFT_PEAK_DIFF_THRESH: float = 11.0
+DRAFT_GRID_DIFF_THRESH: float = 1.8
+DRAFT_GRID_CHANGED_RATIO: float = 0.020
 DRAFT_GRID_PIXEL_DELTA: int = 10
 DEFAULT_MIN_OCR_CONFIDENCE: float = 0.42
 DEFAULT_KNOWN_TOKEN_MIN_CONFIDENCE: float = 0.28
 DEFAULT_MIN_CONSECUTIVE_FRAMES: int = 2
 TEMPORAL_VOTE_WINDOW_SEC: float = 3.0
+PICK_TOP_MARQUEE_MAX_Y: float = 0.055
+BAN_UPPER_Y_RATIO: float = 0.56
+PICK_UPPER_Y_RATIO: float = 0.54
+RAPIDOCR_DET_LIMIT_SIDE_LEN: int = 1440
 
 # Dark-frame / localized shadowed-zone enhancement thresholds
 DARK_FRAME_MEAN_THRESH: float = 105.0
@@ -58,9 +64,71 @@ _CLAHE_MILD = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(8, 8))
 _CLAHE_STRONG = cv2.createCLAHE(clipLimit=3.4, tileGridSize=(8, 8))
 _GAMMA_LUT_CACHE: dict[int, np.ndarray] = {}
 
-# UI-structural Ban / Post-Pick Extra-Ban header keywords
+# UI-structural Ban / Post-Pick Extra-Ban & global phase-control keywords
 _DRAFT_HEADER_KEYWORDS: frozenset[str] = frozenset(
     {"禁", "禁選", "禁选", "禁用", "加禁", "已禁", "被禁", "對方禁", "对方禁"}
+)
+_OPP_BAN_CUE_KEYWORDS: tuple[str, ...] = (
+    "敵方禁選",
+    "敌方禁选",
+    "對手禁選",
+    "对手禁选",
+    "對方禁選",
+    "对方禁选",
+    "敵方禁用",
+    "敌方禁用",
+    "對手禁用",
+    "对手禁用",
+    "對方禁用",
+    "对方禁用",
+    "對方禁中",
+    "对方禁中",
+    "敵方禁中",
+    "敌方禁中",
+    "對方加禁",
+    "对方加禁",
+    "敵方禁",
+    "敌方禁",
+    "對手禁",
+    "对手禁",
+    "對方禁",
+    "对方禁",
+    "敵方Ban",
+    "敌方Ban",
+    "對手Ban",
+    "对手Ban",
+    "對方Ban",
+    "对方Ban",
+)
+_MY_BAN_CUE_KEYWORDS: tuple[str, ...] = (
+    "我方禁選",
+    "我方禁选",
+    "我方禁用",
+    "我方禁",
+    "我方Ban",
+)
+_GLOBAL_CONTROL_KEYWORDS: tuple[str, ...] = (
+    "配對中",
+    "配对中",
+    "匹配成功",
+    "配對成功",
+    "配对成功",
+    "勝利",
+    "胜利",
+    "失敗",
+    "失败",
+    "名士",
+    "陰陽師",
+    "阴阳师",
+    "不能上",
+)
+_GENERIC_BAN_HEADER_KEYWORDS: tuple[str, ...] = (
+    "禁選",
+    "禁选",
+    "禁用",
+    "加禁",
+    "已禁",
+    "被禁",
 )
 
 
@@ -241,7 +309,7 @@ def merge_vertical_ocr_boxes(
         else:
             columns.append([box])
 
-    result: list[Any] = list(raw_items)
+    merged_entries: list[Any] = []
     for col in columns:
         if len(col) < 2:
             continue
@@ -256,15 +324,17 @@ def merge_vertical_ocr_boxes(
         mx2 = max(b["x2"] for b in col)
         my2 = max(b["y2"] for b in col)
         merged_poly = [[mx1, my1], [mx2, my1], [mx2, my2], [mx1, my2]]
-        result.append((merged_poly, joined, avg_conf))
+        merged_entries.append((merged_poly, joined, avg_conf))
 
-    return result
+    # Place assembled full vertical names BEFORE raw fragments so downstream matching prioritizes complete names
+    return merged_entries + list(raw_items)
 
 
 def _normalize_matched_known_token(
     text: str,
     known_whitelist: frozenset[str],
     multi_char_known: tuple[str, ...] = (),
+    fuzzy_known_by_len: dict[int, tuple[str, ...]] | None = None,
 ) -> str | None:
     """Returns a canonical token key if `text` matches injected `known_tokens` or Ban headers."""
     cleaned = clean_ocr_text(text)
@@ -286,6 +356,18 @@ def _normalize_matched_known_token(
     for mk in multi_char_known:
         if mk in cleaned:
             return mk
+
+    # Safe edit-distance-1 rescue for stylized >= 3-char calligraphy names in the 0.28..0.42 vote band
+    if fuzzy_known_by_len:
+        for cand in (stripped, cleaned):
+            clen = len(cand)
+            if not (3 <= clen <= 8):
+                continue
+            target_lens = (clen,) if clen == 3 else (clen, clen - 1, clen + 1)
+            for tlen in target_lens:
+                for known_tok in fuzzy_known_by_len.get(tlen, ()):
+                    if levenshtein_within_one(cand, known_tok):
+                        return known_tok
     return None
 
 
@@ -342,6 +424,13 @@ class DraftOcrScanner:
         self._multi_char_known: tuple[str, ...] = tuple(
             sorted((t for t in self.known_whitelist if len(t) >= 2), key=len, reverse=True)
         )
+        fuzzy_buckets: dict[int, list[str]] = {}
+        for tok in self.known_whitelist:
+            if 3 <= len(tok) <= 8:
+                fuzzy_buckets.setdefault(len(tok), []).append(tok)
+        self._fuzzy_known_by_len: dict[int, tuple[str, ...]] = {
+            k: tuple(sorted(v)) for k, v in fuzzy_buckets.items()
+        }
 
         self.prev_opp_small_blur: np.ndarray | None = None
         self.prev_my_small_blur: np.ndarray | None = None
@@ -351,22 +440,68 @@ class DraftOcrScanner:
         self._token_votes: dict[str, dict[str, deque[float]]] = {}
         self._pending_latest_cols: dict[str, bool] = {}
 
+    @staticmethod
+    def _configure_ort_sessions(ocr_engine: Any) -> None:
+        """Applies Bilibili spider's non-spinning ORT session tuning without touching CUDA VRAM."""
+        try:
+            import onnxruntime as ort
+
+            ort.set_default_logger_severity(3)
+            det_path = getattr(
+                getattr(getattr(ocr_engine, "text_det", None), "infer", None), "session", None
+            )
+            det_model_path = getattr(det_path, "_model_path", None)
+            rec_sess_holder = getattr(getattr(ocr_engine, "text_rec", None), "session", None)
+            rec_model_path = getattr(getattr(rec_sess_holder, "session", None), "_model_path", None)
+            if not det_model_path or not rec_model_path:
+                return
+
+            avail = ort.get_available_providers()
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            so.enable_cpu_mem_arena = False
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            so.intra_op_num_threads = 2
+            so.inter_op_num_threads = 1
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+
+            cpu_opts = {"arena_extend_strategy": "kSameAsRequested"}
+            providers: list[Any] = (
+                ["DmlExecutionProvider", ("CPUExecutionProvider", cpu_opts)]
+                if "DmlExecutionProvider" in avail
+                else [("CPUExecutionProvider", cpu_opts)]
+            )
+            ocr_engine.text_det.infer.session = ort.InferenceSession(
+                str(det_model_path), sess_options=so, providers=providers
+            )
+            ocr_engine.text_rec.session.session = ort.InferenceSession(
+                str(rec_model_path), sess_options=so, providers=providers
+            )
+        except Exception as exc:
+            logger.debug(f"[DraftOcrScanner] Non-spinning ORT session tuning skipped: {exc}")
+
     def _ensure_ocr_engine(self) -> Callable[[np.ndarray], tuple[Any, Any]]:
-        """Lazily initializes RapidOCR (`use_cls=False` with high-recall DBNet parameters)."""
+        """Lazily initializes RapidOCR (`use_cls=False`, low `text_score` for two-tier rescue)."""
         if self._ocr_engine is None:
             from rapidocr_onnxruntime import RapidOCR
 
-            self._ocr_engine = RapidOCR(
-                providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+            rec_floor = min(0.25, max(0.15, self.known_token_min_confidence))
+            engine = RapidOCR(
+                det_use_cuda=False,
+                rec_use_cuda=False,
                 intra_op_num_threads=2,
                 inter_op_num_threads=1,
                 use_cls=False,
+                text_score=rec_floor,
                 det_limit_type="max",
-                det_limit_side_len=1152,
+                det_limit_side_len=RAPIDOCR_DET_LIMIT_SIDE_LEN,
                 det_box_thresh=0.14,
                 det_unclip_ratio=2.0,
                 det_thresh=0.14,
             )
+            self._configure_ort_sessions(engine)
+            self._ocr_engine = engine
         return self._ocr_engine
 
     def reset_motion_cache(self) -> None:
@@ -451,7 +586,10 @@ class DraftOcrScanner:
 
             raw_text = str(res[1]) if len(res) >= 2 and res[1] is not None else ""
             matched_tok = _normalize_matched_known_token(
-                raw_text, self.known_whitelist, self._multi_char_known
+                raw_text,
+                self.known_whitelist,
+                self._multi_char_known,
+                self._fuzzy_known_by_len,
             )
 
             if score >= min_conf:
@@ -515,16 +653,18 @@ class DraftOcrScanner:
             and not self._has_pending_verifications()
             and self.prev_opp_small_blur is not None
             and curr_opp_small_blur is not None
-            and self.prev_my_small_blur is not None
-            and curr_my_small_blur is not None
         ):
             return False
 
-        return (
-            self._is_roi_static(curr_opp_small_blur, self.prev_opp_small_blur)
-            and self._is_roi_static(curr_my_small_blur, self.prev_my_small_blur)
-            and (now_ts - self.last_ocr_time) < OCR_FALLBACK_INTERVAL
-        )
+        if not self._is_roi_static(curr_opp_small_blur, self.prev_opp_small_blur):
+            return False
+        if (
+            self.prev_my_small_blur is not None
+            and curr_my_small_blur is not None
+            and not self._is_roi_static(curr_my_small_blur, self.prev_my_small_blur)
+        ):
+            return False
+        return (now_ts - self.last_ocr_time) < OCR_FALLBACK_INTERVAL
 
     def _scan_settlement_roi(
         self,
@@ -560,67 +700,204 @@ class DraftOcrScanner:
             )
         return ocr_opp
 
-    def _scan_dual_draft_columns(
+    @staticmethod
+    def _extract_box_center(res: Any) -> tuple[float, float] | None:
+        if not isinstance(res, (list, tuple)) or len(res) < 2 or not res[0]:
+            return None
+        try:
+            poly = res[0]
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            if not xs or not ys:
+                return None
+            return (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5
+        except (TypeError, ValueError, IndexError):
+            return None
+
+    @classmethod
+    def _split_ban_phase_ocr(
+        cls,
+        ocr_items: list[Any],
+        roi_w: int,
+        roi_h: int,
+    ) -> tuple[list[Any], list[Any]]:
+        """Splits full-width Ban-phase OCR boxes into `(raw_my, raw_opp)` using semantic cues + cx.
+
+        Directly adapts Bilibili spider's `split_ban_ocr_by_side`: prioritizes proximity to explicit
+        `敵方禁選`/`對方禁選` vs `我方禁選` anchors before falling back to horizontal geometry,
+        while always routing global phase/control headers to `raw_opp` so DraftFSM never misses
+        Ban phase entry, match start, or settlement.
+        """
+        if not ocr_items or roi_w <= 0 or roi_h <= 0:
+            return [], []
+
+        parsed: list[tuple[Any, float, float, str]] = []
+        opp_cues: list[tuple[float, float]] = []
+        my_cues: list[tuple[float, float]] = []
+
+        for item in ocr_items:
+            center = cls._extract_box_center(item)
+            if center is None:
+                continue
+            cx, cy = center
+            txt = str(item[1] or "")
+            parsed.append((item, cx, cy, txt))
+            has_opp_cue = any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
+            has_my_cue = any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS)
+            if has_opp_cue and not has_my_cue:
+                opp_cues.append((cx, cy))
+            elif has_my_cue and not has_opp_cue:
+                my_cues.append((cx, cy))
+
+        inv_w = 1.0 / float(max(roi_w, 1))
+        inv_h = 1.0 / float(max(roi_h, 1))
+
+        def _min_cue_dist(cues: list[tuple[float, float]], cx: float, cy: float) -> tuple[float, float, float]:
+            best_d = 999.0
+            best_dx = 999.0
+            best_dy = 999.0
+            for qx, qy in cues:
+                dx = abs(cx - qx) * inv_w
+                dy = abs(cy - qy) * inv_h
+                d = math.hypot(dx, dy * 1.35)
+                if d < best_d:
+                    best_d, best_dx, best_dy = d, dx, dy
+            return best_d, best_dx, best_dy
+
+        raw_my: list[Any] = []
+        raw_opp: list[Any] = []
+
+        for item, cx, cy, txt in parsed:
+            cx_ratio = cx * inv_w
+            has_opp_cue = any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
+            has_my_cue = any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS)
+
+            if has_opp_cue and not has_my_cue:
+                raw_opp.append(item)
+                continue
+            if has_my_cue and not has_opp_cue:
+                raw_my.append(item)
+                continue
+            if any(kw in txt for kw in _GLOBAL_CONTROL_KEYWORDS):
+                raw_opp.append(item)
+                continue
+            if any(kw in txt for kw in _GENERIC_BAN_HEADER_KEYWORDS):
+                if cx_ratio < 0.32:
+                    raw_my.append(item)
+                else:
+                    raw_opp.append(item)
+                continue
+
+            if opp_cues and my_cues:
+                od, odx, ody = _min_cue_dist(opp_cues, cx, cy)
+                md, mdx, mdy = _min_cue_dist(my_cues, cx, cy)
+                if (odx <= 0.30 and ody <= 0.25) or (mdx <= 0.30 and mdy <= 0.25):
+                    if od < md:
+                        raw_opp.append(item)
+                    else:
+                        raw_my.append(item)
+                    continue
+            elif opp_cues:
+                _, odx, ody = _min_cue_dist(opp_cues, cx, cy)
+                if odx <= 0.22 and ody <= 0.20:
+                    raw_opp.append(item)
+                    continue
+            elif my_cues:
+                _, mdx, mdy = _min_cue_dist(my_cues, cx, cy)
+                if mdx <= 0.22 and mdy <= 0.20:
+                    raw_my.append(item)
+                    continue
+
+            if cx_ratio < 0.46:
+                raw_my.append(item)
+            elif cx_ratio >= 0.50:
+                raw_opp.append(item)
+
+        return raw_my, raw_opp
+
+    @classmethod
+    def _split_pick_phase_ocr(
+        cls,
+        ocr_items: list[Any],
+        roi_w: int,
+        target_h: int,
+        upper_y_ratio: float,
+    ) -> tuple[list[Any], list[Any]]:
+        """Splits full-width Pick-phase OCR boxes into `(raw_my, raw_opp)` without blind zones.
+
+        Covers the full left half (`cx < 0.48`) for ally picks and right half (`cx >= 0.51`) for
+        enemy picks while ignoring the center VS badge (`[0.48, 0.51)`) and filtering out top
+        world-chat summon announcements (`y < 0.055 * h`).
+        """
+        if not ocr_items or roi_w <= 0 or target_h <= 0:
+            return [], []
+
+        raw_my: list[Any] = []
+        raw_opp: list[Any] = []
+        inv_w = 1.0 / float(max(roi_w, 1))
+        inv_h = 1.0 / float(max(target_h, 1))
+
+        for item in ocr_items:
+            center = cls._extract_box_center(item)
+            if center is None:
+                continue
+            cx, cy = center
+            txt = str(item[1] or "")
+
+            if any(kw in txt for kw in _GLOBAL_CONTROL_KEYWORDS) or any(
+                kw in txt for kw in _GENERIC_BAN_HEADER_KEYWORDS
+            ):
+                raw_opp.append(item)
+                continue
+
+            cy_game = max(0.0, (cy - TOP_BAN_PAD_PX) * inv_h) * upper_y_ratio
+            if cy_game < PICK_TOP_MARQUEE_MAX_Y:
+                continue
+
+            cx_ratio = cx * inv_w
+            if cx_ratio < 0.48:
+                raw_my.append(item)
+            elif cx_ratio >= 0.51:
+                raw_opp.append(item)
+
+        return raw_my, raw_opp
+
+    def _scan_unified_draft_frame(
         self,
         ocr_fn: Callable[[np.ndarray], tuple[Any, Any]],
-        roi_opp_color: np.ndarray,
-        roi_my_color: np.ndarray | None,
+        upper_roi_color: np.ndarray,
+        is_ban_mode: bool,
+        upper_y_ratio: float,
         conf_thresh: float,
         known_thresh: float,
         now_ts: float,
     ) -> tuple[list[Any], list[Any]]:
-        """Preprocesses, stitches, and runs single-pass dual-column OCR on ally & opponent ROIs."""
-        h_opp, w_opp = roi_opp_color.shape[:2] if roi_opp_color.ndim >= 2 else (0, 0)
-        h_my, w_my = (
-            roi_my_color.shape[:2]
-            if roi_my_color is not None and roi_my_color.ndim >= 2
-            else (0, 0)
-        )
-        if h_opp <= 0 or w_opp <= 0 or h_my <= 0 or w_my <= 0 or roi_my_color is None:
+        """Runs distortion-free single-pass OCR across the full upper draft board (`x: 0.01..0.99`)."""
+        h_u, w_u = upper_roi_color.shape[:2] if upper_roi_color.ndim >= 2 else (0, 0)
+        if h_u <= 0 or w_u <= 0:
             return [], []
 
-        target_w_opp, target_h_opp, opp_interp = compute_adaptive_opp_size(w_opp, h_opp)
-        img_opp_resized = (
-            roi_opp_color
-            if (target_w_opp, target_h_opp) == (w_opp, h_opp)
-            else cv2.resize(roi_opp_color, (target_w_opp, target_h_opp), interpolation=opp_interp)
+        target_w, target_h, interp = compute_adaptive_opp_size(w_u, h_u)
+        img_resized = (
+            upper_roi_color
+            if (target_w, target_h) == (w_u, h_u)
+            else cv2.resize(upper_roi_color, (target_w, target_h), interpolation=interp)
         )
 
-        target_h_my = target_h_opp
-        target_w_my = max(1, int(round(w_my * (target_h_my / float(h_my)))))
-        my_interp = cv2.INTER_AREA if target_h_my < h_my else cv2.INTER_LINEAR
-        img_my_resized = (
-            roi_my_color
-            if (target_w_my, target_h_my) == (w_my, h_my)
-            else cv2.resize(roi_my_color, (target_w_my, target_h_my), interpolation=my_interp)
+        # Uniform 4-zone dark-frame rescue across the full game width (matches Bilibili spider)
+        img_proc, _ = preprocess_draft_roi_for_ocr(img_resized)
+        padded_roi = cv2.copyMakeBorder(
+            img_proc, TOP_BAN_PAD_PX, 4, 4, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
         )
+        pad_h, pad_w = padded_roi.shape[:2]
 
-        # Dark-frame / shadowed-zone rescue before stitching (pass-through on well-lit frames)
-        img_my_proc, _ = preprocess_draft_roi_for_ocr(img_my_resized)
-        img_opp_proc, _ = preprocess_draft_roi_for_ocr(img_opp_resized)
+        ocr_all, _ = ocr_fn(padded_roi)
+        all_items = list(ocr_all) if ocr_all else []
 
-        # Pad top & outer borders + 12px dark seam bar so DBNet (unclip=2.0) never fuses ally/opp text
-        img_my_padded = cv2.copyMakeBorder(
-            img_my_proc, TOP_BAN_PAD_PX, 4, 4, 0, cv2.BORDER_REPLICATE
-        )
-        img_opp_padded = cv2.copyMakeBorder(
-            img_opp_proc, TOP_BAN_PAD_PX, 4, 0, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE
-        )
-        seam_bar = np.zeros((img_my_padded.shape[0], STITCH_GAP_PX, 3), dtype=np.uint8)
-        combined_roi = np.hstack((img_my_padded, seam_bar, img_opp_padded))
-        x_border = img_my_padded.shape[1] + (STITCH_GAP_PX * 0.5)
-
-        ocr_combined, _ = ocr_fn(combined_roi)
-        raw_my: list[Any] = []
-        raw_opp: list[Any] = []
-        if ocr_combined:
-            for res in ocr_combined:
-                box = res[0]
-                x_center = sum(pt[0] for pt in box) / 4.0
-                if x_center < x_border:
-                    raw_my.append(res)
-                else:
-                    raw_opp.append(res)
+        if is_ban_mode:
+            raw_my, raw_opp = self._split_ban_phase_ocr(all_items, pad_w, pad_h)
+        else:
+            raw_my, raw_opp = self._split_pick_phase_ocr(all_items, pad_w, target_h, upper_y_ratio)
 
         merged_my = merge_vertical_ocr_boxes(raw_my, min_box_conf=known_thresh)
         merged_opp = merge_vertical_ocr_boxes(raw_opp, min_box_conf=known_thresh)
@@ -650,7 +927,7 @@ class DraftOcrScanner:
         min_confidence: float | None = None,
         known_token_min_confidence: float | None = None,
     ) -> tuple[list[Any], list[Any], bool]:
-        """Scans ally and opponent draft columns (or lightweight settlement ROI in battle)."""
+        """Scans the full upper draft board (or lightweight settlement ROI in active combat)."""
         now_ts = time.time() if now is None else float(now)
         h, w = screen_color.shape[:2]
         if (w, h) != self.last_window_size:
@@ -663,24 +940,27 @@ class DraftOcrScanner:
 
         in_post_pick_ban_window = self._update_five_picks_window(in_battle_five_picks, now_ts)
         use_settle_lowres_mode = in_battle_five_picks and not in_post_pick_ban_window
+        is_ban_mode = (not has_locked_opp_ban) or in_post_pick_ban_window
 
-        # Top y=0 is completely unclipped; extend x to 0.32..0.99 during Ban & Post-Pick Extra-Ban
-        opp_x_start = (
-            int(w * 0.32) if (not has_locked_opp_ban or in_post_pick_ban_window) else int(w * 0.44)
-        )
-        opp_x_end = int(w * 0.99)
-        opp_y_end = int(h * 0.56)
-        roi_opp_color = screen_color[0:opp_y_end, opp_x_start:opp_x_end]
-        curr_opp_small_blur = get_downsampled_blur(screen_gray[0:opp_y_end, int(w * 0.32) : opp_x_end])
-
-        roi_my_color: np.ndarray | None = None
-        curr_my_small_blur: np.ndarray | None = None
-        if not use_settle_lowres_mode:
-            # Gently widened ally column (0.05..0.26) prevents clipping 5–6 char shikigami names
-            my_y_start, my_y_end = int(h * 0.08), opp_y_end
-            my_x_start, my_x_end = int(w * 0.05), int(w * 0.26)
-            roi_my_color = screen_color[my_y_start:my_y_end, my_x_start:my_x_end]
-            curr_my_small_blur = get_downsampled_blur(screen_gray[my_y_start:my_y_end, my_x_start:my_x_end])
+        if use_settle_lowres_mode:
+            opp_x_start, opp_x_end = int(w * 0.44), int(w * 0.99)
+            opp_y_end = int(h * BAN_UPPER_Y_RATIO)
+            roi_settle_color = screen_color[0:opp_y_end, opp_x_start:opp_x_end]
+            curr_opp_small_blur = get_downsampled_blur(
+                screen_gray[0:opp_y_end, int(w * 0.32) : opp_x_end]
+            )
+            curr_my_small_blur: np.ndarray | None = None
+        else:
+            upper_y_ratio = BAN_UPPER_Y_RATIO if is_ban_mode else PICK_UPPER_Y_RATIO
+            upper_y_end = int(h * upper_y_ratio)
+            upper_x_start = int(w * 0.01)
+            upper_x_end = int(w * 0.99)
+            upper_roi_color = screen_color[0:upper_y_end, upper_x_start:upper_x_end]
+            # Unified motion-diff thumbnail covers BOTH ally and opponent halves with zero blind zone
+            curr_opp_small_blur = get_downsampled_blur(
+                screen_gray[0:upper_y_end, upper_x_start:upper_x_end]
+            )
+            curr_my_small_blur = None
 
         if self._should_skip_static_ocr(
             use_settle_lowres_mode=use_settle_lowres_mode,
@@ -705,11 +985,19 @@ class DraftOcrScanner:
         )
 
         if use_settle_lowres_mode:
-            ocr_opp = self._scan_settlement_roi(ocr_fn, roi_opp_color, conf_thresh, known_thresh, now_ts)
+            ocr_opp = self._scan_settlement_roi(
+                ocr_fn, roi_settle_color, conf_thresh, known_thresh, now_ts
+            )
             return ocr_opp, [], True
 
-        self.prev_my_small_blur = curr_my_small_blur
-        ocr_opp, ocr_my = self._scan_dual_draft_columns(
-            ocr_fn, roi_opp_color, roi_my_color, conf_thresh, known_thresh, now_ts
+        self.prev_my_small_blur = None
+        ocr_opp, ocr_my = self._scan_unified_draft_frame(
+            ocr_fn=ocr_fn,
+            upper_roi_color=upper_roi_color,
+            is_ban_mode=is_ban_mode,
+            upper_y_ratio=upper_y_ratio,
+            conf_thresh=conf_thresh,
+            known_thresh=known_thresh,
+            now_ts=now_ts,
         )
         return ocr_opp, ocr_my, True

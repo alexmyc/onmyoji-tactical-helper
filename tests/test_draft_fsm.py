@@ -213,3 +213,48 @@ def test_draft_matcher_anti_collision_fuzzy_rescue_and_pick_upgrade() -> None:
     )
     assert snap_upgrade.my_draft == ["離", "SP蛇", "吞", "季"]
 
+
+def test_ban_fragment_precedence_inplace_ban_upgrade_and_pick_phase_bare_ban_badge() -> None:
+    """Verifies vertical Ban fragment pruning, 3.5s Ban upgrade, left-side Ban wake-up,
+    and Pick-phase immunity against bare single-char '禁' top badges."""
+    extended_dict = [
+        ("鬼王酒吞童子", "吞"),
+        ("酒吞童子", "酒吞"),
+        ("大夜摩天閻魔", "SP閻"),
+        ("閻魔", "閻"),
+        ("封陽君", "封"),
+        ("不知火", "離"),
+        ("須佐之男", "須"),
+    ]
+
+    # 1. Left-only '我方禁選' wakes FSM into BAN_WAITING without leaking our own Ban into opp_ban
+    fsm = DraftStateMachine()
+    wake_snap, _ = fsm.step([], _tok("我方禁選", "不知火"), extended_dict, my_ban="離", now=10.0)
+    assert wake_snap.phase == DraftPhase.BAN_WAITING
+    assert wake_snap.opp_ban is None
+
+    # 2. Icon-only reveal with both raw fragment ('酒吞童子') and merged full name ('鬼王酒吞童子')
+    #    prunes the subsumed fragment so unique count stays 1 and locks '吞' cleanly!
+    ban_snap, _ = fsm.step(_tok("酒吞童子", "鬼王酒吞童子"), [], extended_dict, my_ban="離", now=11.0)
+    assert ban_snap.opp_ban == "吞"
+    assert ban_snap.phase == DraftPhase.ACTIVE_DRAFT
+
+    # 3. During Pick Phase, permanent top-right bare '禁' badge (or player ID with '禁') MUST NOT block picks!
+    pick_snap, _ = fsm.step(
+        _tok("禁", "無禁玩家", "封陽君"),
+        _tok("須佐之男"),
+        extended_dict,
+        my_ban="離",
+        now=15.0,
+    )
+    assert pick_snap.opp_draft == ["封"]
+    assert pick_snap.my_draft == ["須"]
+
+    # 4. In-place Opening Ban upgrade within 3.5s when clipped '閻魔' refines to '大夜摩天閻魔'
+    fsm2 = DraftStateMachine()
+    s1, _ = fsm2.step(_tok("禁選閻魔"), [], extended_dict, my_ban="離", now=20.0)
+    assert s1.opp_ban == "閻"
+    s2, _ = fsm2.step(_tok("禁選大夜摩天閻魔"), [], extended_dict, my_ban="離", now=21.2)
+    assert s2.opp_ban == "SP閻"
+    assert s2.opp_draft == []
+

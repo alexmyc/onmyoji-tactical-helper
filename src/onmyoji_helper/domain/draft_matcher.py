@@ -165,6 +165,12 @@ UI_NOISE_EXACT: frozenset[str] = frozenset(
 BAN_UI_STRIP_PHRASES: tuple[str, ...] = (
     "對方禁選中",
     "对方禁选中",
+    "敵方禁選中",
+    "敌方禁选中",
+    "對方禁中",
+    "对方禁中",
+    "敵方禁中",
+    "敌方禁中",
     "最近禁選",
     "最近禁选",
     "禁選式神",
@@ -240,7 +246,7 @@ def strip_ban_ui_phrases(text: str) -> str:
     return _EDGE_DIGITS_RE.sub("", cleaned)
 
 
-def _levenshtein_within_one(a: str, b: str) -> bool:
+def levenshtein_within_one(a: str, b: str) -> bool:
     """Fast O(N) exact check returning True iff Levenshtein edit distance(a, b) == 1."""
     la, lb = len(a), len(b)
     if abs(la - lb) > 1 or a == b:
@@ -267,6 +273,9 @@ def _levenshtein_within_one(a: str, b: str) -> bool:
         else:
             return False
     return True
+
+
+_levenshtein_within_one = levenshtein_within_one
 
 
 def _extract_rarity_tag(text: str) -> str:

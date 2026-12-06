@@ -9,7 +9,7 @@
 [![YOLOv8n](https://img.shields.io/badge/Vision-YOLOv8n%20%2B%202D%20Affine-00B4D8)](docs/model_artifacts/)
 [![Gemma-4 GGUF](https://img.shields.io/badge/Edge%20LLM-Gemma--4%20GGUF-FF6F00)](https://github.com/abetlen/llama-cpp-python)
 [![RapidOCR](https://img.shields.io/badge/OCR-RapidOCR%20DirectML-2ECC71)](https://github.com/RapidAI/RapidOCR)
-[![Tests & Coverage](https://img.shields.io/badge/Tests-52%2F52%20Passing%20(82.7%25%20Core%20Cov)-brightgreen)](pyproject.toml)
+[![Tests & Coverage](https://img.shields.io/badge/Tests-54%2F54%20Passing%20(82.5%25%20Core%20Cov)-brightgreen)](pyproject.toml)
 [![ISO Practices](https://img.shields.io/badge/Practices-ISO%2FIEC%2025010%20%C2%B7%2027001%20%C2%B7%2029119-0A66C2)](docs/ARCHITECTURE.md#7-engineering-standards-alignment--multi-tier-test-governance)
 
 ---
@@ -24,7 +24,7 @@
 | **5v5 Vision & Tracking** | Custom `YOLOv8n` (**`99.5%` peak `mAP@50`**) + RANSAC 2D partial-affine + exact `O(5·K)` DP assignment + symmetric camp drift self-healing (`0.253 ms` P50) |
 | **End-to-End Latency** | **`2.531 ms` P50** (`5.504 ms` P99) single-frame `1280×720` CV + Rule + HUD + `125%` DWM DPI pipeline |
 | **Edge-LLM Memory Lifecycle** | Deterministic post-match **`Llama.close()` + CUDA purge + Win32 working-set trim** reclaiming **`2,745–2,748 MB`** private commit RAM across consecutive cycles (`scripts/run_benchmarks.py`) |
-| **Verification & Governance** | **`52/52` offline unit, E2E & noisy synthetic CV tests** (**`82.7%` core coverage**, mapped to ISO/IEC 25010, 27001, and 29119 practices, zero-log frozen executable audit) |
+| **Verification & Governance** | **`54/54` offline unit, E2E & noisy synthetic CV tests** (**`82.5%` core coverage**, mapped to ISO/IEC 25010, 27001, and 29119 practices, zero-log frozen executable audit) |
 
 > **10-Second Interactive Technical Evaluation — Zero-Install Windows Portable Sandbox (`v1.0.0`):**
 > 1. **Windows 10/11 (Fastest — Zero Setup)**: Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) from [GitHub Releases (`v1.0.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v1.0.0), unzip, and double-click **`OnmyojiHelper.exe`**—no Python, game client, GPU, `.env`, disk log output, or UAC elevation required.
@@ -49,8 +49,8 @@
 ## Key Engineering Highlights
 
 - **High-Recall Draft OCR & Pure-Domain Semantic Matching**
-  - **Localized Dark-Zone Rescue & High-Recall `RapidOCR`** (`vision/draft_ocr_scanner.py`): Configures `RapidOCR` with tuned DBNet recall (`det_thresh=0.14`, `det_unclip_ratio=2.0`, `use_cls=False`), adaptive ROI scaling (`400px` `INTER_LINEAR` upscale on `< 380px` shrunk ROIs, `1:1` native pixels at `720p–833p`, `440px` `INTER_AREA` downscale on `1080p+`), 4-zone dark-frame enhancement (percentile stretch + LAB-CLAHE + adaptive Gamma + gentle unsharp), widened ally column (`0.05..0.26`), `12 px` dark seam separation, vertical multi-box name merging, `8×4` local-grid motion-diff gating, and a `3.0s` sliding-window two-tier confidence vote (`>= 0.42` immediate; `0.28..0.42` verified across `2` scans).
-  - **Pure-Domain Matcher & In-Place Prefix Upgrades** (`domain/draft_matcher.py`, `decision/draft_fsm.py`): Normalizes Traditional/Simplified variants, prevents single-character substring collisions via exact-match and rarity-prefix precedence (`SP`/`SSR`), applies bounded edit-distance-1 OCR rescue, and upgrades clipped or missing-rarity picks in-place within a `3.5s` settle window ahead of the **dependency-aware XMind Counter Engine**.
+  - **Unified Upper-Board Dark-Zone Rescue & High-Recall `RapidOCR`** (`vision/draft_ocr_scanner.py`): Configures `RapidOCR` with tuned DBNet recall (`det_thresh=0.14`, `det_unclip_ratio=2.0`, `det_limit_side_len=1440`, `text_score=0.25`, `use_cls=False`, non-spinning ORT sessions), adaptive ROI scaling (`400px` `INTER_LINEAR` upscale on `< 380px`, `1:1` native pixels at `720p–833p`, `440px` `INTER_AREA` downscale on `1080p+`), uniform 4-zone dark-frame enhancement across the full upper board (`x: 0.01..0.99`, eliminating any ally-column blind zone), semantic-anchor Ban-phase side splitting (enemy-ban vs. ally-ban UI cues), top world-chat marquee filtering, merged-first vertical multi-box name assembly, `8×4` local-grid motion-diff gating, and a `3.0s` sliding-window two-tier confidence vote (`>= 0.42` immediate; `0.28..0.42` verified across `2` scans with `len >= 3` edit-distance-1 calligraphy rescue).
+  - **Pure-Domain Matcher & In-Place Ban/Pick Upgrades** (`domain/draft_matcher.py`, `decision/draft_fsm.py`): Normalizes Traditional/Simplified variants, prevents single-character substring collisions via exact-match and rarity-prefix precedence (`SP`/`SSR`), prunes subsumed vertical Ban fragments, avoids single-character Ban-badge blocking during Pick phase, applies bounded edit-distance-1 OCR rescue, and upgrades clipped or missing-rarity Bans/Picks in-place within a `3.5s` settle window ahead of the **dependency-aware XMind Counter Engine**.
 
 - **Anti-Drift 5v5 Spatial Tracking & Geometry-Guided 3/4-Skill Detection**
   - **Turn-UI Calibration & Symmetric Drift Self-Healing** (`vision/spatial_tracker.py`, `app/battle_coordinator.py`): Prevents opening cutscene and pre-emptive realm camera skew via **Actionable Skill-Bar Turn-UI Calibration** (`is_my_turn == True` triggers clean `StateParser.reset_baseline()`, with an enemy-first `3.5s` provisional mode forcing mandatory recalibration on our first turn). Fuses custom `YOLOv8n` detection with symmetric 5-unit formation refresh for both enemy and ally camps, dead-slot exclusion, rigid camera-pan pre-alignment for `< 5` surviving units, sanity-bounded RANSAC `cv2.estimateAffinePartial2D`, exact `O(5·K)` order-preserving DP assignment, velocity-adaptive EMA (`3.5s` ultimate-VFX occlusion bridge), and automatic partial-camp drift self-recovery.
@@ -219,8 +219,8 @@ pip install -r requirements.txt
 python run_app.py --demo
 ```
 
-### 3. Run QA Gate (`52/52` Tests, Coverage Transparency, Mypy, Ruff & Benchmarks)
-Install QA/development tools from `requirements-dev.txt` and run all **52** offline tests:
+### 3. Run QA Gate (`54/54` Tests, Coverage Transparency, Mypy, Ruff & Benchmarks)
+Install QA/development tools from `requirements-dev.txt` and run all **54** offline tests:
 ```powershell
 pip install -r requirements-dev.txt
 pytest -v --cov=onmyoji_helper --cov-report=term-missing --cov-fail-under=70
@@ -228,7 +228,7 @@ mypy src
 ruff check src tests scripts run_app.py build_release.py
 python scripts/run_benchmarks.py
 ```
-- **Coverage Scope Transparency**: Headless CI enforces **`>= 70%`** coverage across the decoupled core decision, vision, domain, automation, and sync-parser layers (currently **`82.7%`** across `3,005` statements). Full-repository line coverage—when counting interactive Tkinter GUI windows, Win32 GDI/SendInput syscalls, and CUDA/GGUF model loaders—stands at **`65.7%`** (`5,920` statements).
+- **Coverage Scope Transparency**: Headless CI enforces **`>= 70%`** coverage across the decoupled core decision, vision, domain, automation, and sync-parser layers (currently **`82.5%`** across `3,235` statements). Full-repository line coverage—when counting interactive Tkinter GUI windows, Win32 GDI/SendInput syscalls, and CUDA/GGUF model loaders—stands at **`66.2%`** (`6,150` statements).
 
 ### 4. Live HUD Execution & Optional Private Cloud Sync (`.env`)
 - **Public Sandbox Mode (Default)**: Launching `python run_app.py` without `.env` loads the built-in sample dataset (`public_demo_data.py`: `27` aliases, `13` tags, `2` playbooks).
@@ -289,7 +289,7 @@ onmyoji-tactical-helper/
 │       ├── infra/                     # EnvLoader, Win32 APIs, BitBlt, Zero-Log, XOR Sync & RAM/VRAM Guard
 │       ├── ui/                        # MainWindow, AITacticalUI, BattleOverlayUI & DemoSandbox
 │       └── app/                       # Runtime bootstrap, ModeController & BattleCoordinator
-├── tests/                             # Offline unit, E2E & noisy synthetic CV suite (52 tests)
+├── tests/                             # Offline unit, E2E & noisy synthetic CV suite (54 tests)
 └── .github/workflows/ci.yml           # GitHub Actions CI (Ruff + Mypy + Pytest >=70% Core Coverage)
 ```
 
