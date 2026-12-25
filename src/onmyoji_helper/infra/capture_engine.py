@@ -31,6 +31,90 @@ EXCLUDED_WINDOW_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def crop_black_borders(
+    img_bgr: np.ndarray,
+    temp_gray: np.ndarray,
+    need_gray: bool = True,
+) -> tuple[np.ndarray, np.ndarray | None, CropOffset]:
+    """Crops genuine symmetric letterbox/pillarbox bars or DWM DPI margins safely.
+
+    Leaves mostly-dark cutscene frames and single-sided asymmetric dark ult bottoms uncropped
+    so `CoordinateMapper` never computes distorted 1.2x+ DPI scale factors.
+    """
+    height, width = temp_gray.shape[:2]
+    rows_nonblack = np.any(temp_gray > 0, axis=1)
+    cols_nonblack = np.any(temp_gray > 0, axis=0)
+    full_crop = CropOffset(x0=0, y0=0, client_w=width, client_h=height)
+
+    if not (rows_nonblack.any() and cols_nonblack.any()):
+        return img_bgr, (temp_gray if need_gray else None), full_crop
+
+    row_indices = np.flatnonzero(rows_nonblack)
+    col_indices = np.flatnonzero(cols_nonblack)
+    y0, y1 = int(row_indices[0]), int(row_indices[-1]) + 1
+    x0, x1 = int(col_indices[0]), int(col_indices[-1]) + 1
+
+    crop_w = x1 - x0
+    crop_h = y1 - y0
+    if crop_w < int(width * 0.45) or crop_h < int(height * 0.45):
+        return img_bgr, (temp_gray if need_gray else None), full_crop
+
+    right_black = width - x1
+    bottom_black = height - y1
+    is_sym_x = x0 >= 12 and right_black >= 12 and abs(right_black - x0) <= max(16, int(width * 0.03))
+    is_sym_y = y0 >= 12 and bottom_black >= 12 and abs(bottom_black - y0) <= max(16, int(height * 0.03))
+
+    scale_x = x1 / float(width) if width > 0 else 1.0
+    scale_y = y1 / float(height) if height > 0 else 1.0
+    is_dwm_dpi = (
+        x0 <= 2
+        and y0 <= 2
+        and right_black >= 16
+        and bottom_black >= 16
+        and abs(scale_x - scale_y) <= 0.045
+        and 0.35 <= scale_x <= 0.96
+    )
+    is_dpi_letterbox = (
+        x0 <= 2
+        and y0 >= 12
+        and bottom_black >= (y0 - 4)
+        and right_black >= 16
+        and abs(scale_x - ((y1 + y0) / float(height))) <= 0.045
+    )
+    is_dpi_pillarbox = (
+        y0 <= 2
+        and x0 >= 12
+        and right_black >= (x0 - 4)
+        and bottom_black >= 16
+        and abs(((x1 + x0) / float(width)) - scale_y) <= 0.045
+    )
+
+    if is_dwm_dpi:
+        crop_x0, crop_x1, crop_y0, crop_y1 = 0, x1, 0, y1
+        sym_pad_x, sym_pad_y = 0, 0
+    elif is_dpi_letterbox:
+        crop_x0, crop_x1, crop_y0, crop_y1 = 0, x1, y0, y1
+        sym_pad_x, sym_pad_y = 0, y0
+    elif is_dpi_pillarbox:
+        crop_x0, crop_x1, crop_y0, crop_y1 = x0, x1, 0, y1
+        sym_pad_x, sym_pad_y = x0, 0
+    elif is_sym_x or is_sym_y:
+        crop_x0, crop_x1 = (x0, x1) if is_sym_x else (0, width)
+        crop_y0, crop_y1 = (y0, y1) if is_sym_y else (0, height)
+        sym_pad_x = x0 if is_sym_x else 0
+        sym_pad_y = y0 if is_sym_y else 0
+    else:
+        return img_bgr, (temp_gray if need_gray else None), full_crop
+
+    out_bgr = img_bgr[crop_y0:crop_y1, crop_x0:crop_x1]
+    out_gray = temp_gray[crop_y0:crop_y1, crop_x0:crop_x1] if need_gray else None
+    return (
+        out_bgr,
+        out_gray,
+        CropOffset(x0=sym_pad_x, y0=sym_pad_y, client_w=width, client_h=height),
+    )
+
+
 class CaptureEngine:
     """High-performance GDI BitBlt window capture engine with dynamic border-crop metadata."""
 
@@ -106,37 +190,16 @@ class CaptureEngine:
             img_bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
             temp_gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
 
-            # Dynamic per-frame black padding crop (vectorized O(H+W), ~0.2ms, zero stale-crop risk)
-            rows_nonblack = np.any(temp_gray > 0, axis=1)
-            cols_nonblack = np.any(temp_gray > 0, axis=0)
-
-            x0, y0 = 0, 0
-            sym_pad_x, sym_pad_y = 0, 0
-            if rows_nonblack.any() and cols_nonblack.any():
-                row_indices = np.flatnonzero(rows_nonblack)
-                col_indices = np.flatnonzero(cols_nonblack)
-                y0, y1 = int(row_indices[0]), int(row_indices[-1]) + 1
-                x0, x1 = int(col_indices[0]), int(col_indices[-1]) + 1
-                img_bgr = img_bgr[y0:y1, x0:x1]
-                img_gray = temp_gray[y0:y1, x0:x1] if need_gray else None
-
-                # Distinguish symmetric fullscreen letterbox/pillarbox bars (top & bottom / left & right)
-                # from right/bottom-only DWM DPI scaling margins (where x0=0, y0=0 and x1 = width / dpi_scale).
-                right_black = width - x1
-                bottom_black = height - y1
-                if x0 >= 12 and right_black >= (x0 - 4):
-                    sym_pad_x = x0
-                if y0 >= 12 and bottom_black >= (y0 - 4):
-                    sym_pad_y = y0
-            else:
-                img_gray = temp_gray if need_gray else None
+            out_bgr, out_gray, crop_offset = crop_black_borders(
+                img_bgr, temp_gray, need_gray=need_gray
+            )
 
             return CaptureFrame(
-                bgr=img_bgr,
-                gray=img_gray,
+                bgr=out_bgr,
+                gray=out_gray,
                 hwnd=int(hwnd),
                 window_title=window_title,
-                crop=CropOffset(x0=sym_pad_x, y0=sym_pad_y, client_w=width, client_h=height),
+                crop=crop_offset,
             )
 
         except Exception as exc:

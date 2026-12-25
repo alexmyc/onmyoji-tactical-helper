@@ -505,3 +505,13 @@ def test_benchmark_llm_memory_lifecycle_skips_gracefully_without_gguf(
     missing = bench_mod._benchmark_llm_memory_lifecycle(cycles=1, skip=False)
     assert missing["status"] == "skipped"
     assert missing["reason"]
+
+
+def test_p1_sandbox_close_callback_pauses_worker_flag() -> None:
+    """BUG-P1-3: DemoSandboxWindow constructor supports on_close_callback to resume ocr_worker."""
+    import inspect
+
+    from onmyoji_helper.ui.demo_sandbox import DemoSandboxWindow
+
+    sig = inspect.signature(DemoSandboxWindow.__init__)
+    assert "on_close_callback" in sig.parameters

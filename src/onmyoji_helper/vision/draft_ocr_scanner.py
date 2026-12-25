@@ -50,6 +50,7 @@ DEFAULT_MIN_OCR_CONFIDENCE: float = 0.42
 DEFAULT_KNOWN_TOKEN_MIN_CONFIDENCE: float = 0.28
 DEFAULT_MIN_CONSECUTIVE_FRAMES: int = 2
 TEMPORAL_VOTE_WINDOW_SEC: float = 3.0
+SETTLE_TEMPORAL_VOTE_WINDOW_SEC: float = 10.0
 PICK_TOP_MARQUEE_MAX_Y: float = 0.055
 BAN_UPPER_Y_RATIO: float = 0.56
 PICK_UPPER_Y_RATIO: float = 0.54
@@ -66,7 +67,25 @@ _GAMMA_LUT_CACHE: dict[int, np.ndarray] = {}
 
 # UI-structural Ban / Post-Pick Extra-Ban & global phase-control keywords
 _DRAFT_HEADER_KEYWORDS: frozenset[str] = frozenset(
-    {"禁", "禁選", "禁选", "禁用", "加禁", "已禁", "被禁", "對方禁", "对方禁"}
+    {
+        "禁",
+        "禁選",
+        "禁选",
+        "禁用",
+        "加禁",
+        "已禁",
+        "被禁",
+        "對方禁",
+        "对方禁",
+        "勝利",
+        "胜利",
+        "失敗",
+        "失败",
+        "名士",
+        "配對中",
+        "配对中",
+        "匹配成功",
+    }
 )
 _OPP_BAN_CUE_KEYWORDS: tuple[str, ...] = (
     "敵方禁選",
@@ -129,6 +148,17 @@ _GENERIC_BAN_HEADER_KEYWORDS: tuple[str, ...] = (
     "加禁",
     "已禁",
     "被禁",
+)
+_WORLD_CHAT_MARQUEE_KEYWORDS: tuple[str, ...] = (
+    "鴻運",
+    "鸿运",
+    "抽中",
+    "歐氣",
+    "欧气",
+    "召喚出",
+    "召唤出",
+    "獲得了",
+    "获得了",
 )
 
 
@@ -336,7 +366,7 @@ def _normalize_matched_known_token(
     multi_char_known: tuple[str, ...] = (),
     fuzzy_known_by_len: dict[int, tuple[str, ...]] | None = None,
 ) -> str | None:
-    """Returns a canonical token key if `text` matches injected `known_tokens` or Ban headers."""
+    """Returns a canonical token key if `text` matches injected `known_tokens` or UI control headers."""
     cleaned = clean_ocr_text(text)
     if not cleaned:
         return None
@@ -351,6 +381,8 @@ def _normalize_matched_known_token(
             if mk in stripped:
                 return mk
     elif any(kw in cleaned for kw in ("禁用", "禁選", "禁选", "加禁", "已禁", "被禁")):
+        return cleaned
+    elif any(kw in cleaned for kw in ("胜利", "失败", "配对中", "匹配成功", "名士")):
         return cleaned
 
     for mk in multi_char_known:
@@ -518,6 +550,11 @@ class DraftOcrScanner:
             return False
         return any(self._pending_latest_cols.values())
 
+    @property
+    def has_pending_verifications(self) -> bool:
+        """Returns True if any medium-confidence token is awaiting confirmation."""
+        return self._has_pending_verifications()
+
     @staticmethod
     def _is_roi_static(curr_blur: np.ndarray, prev_blur: np.ndarray) -> bool:
         """Checks global mean diff, 99.5th-percentile peak diff, and 8x4 local grid max diff."""
@@ -560,7 +597,12 @@ class DraftOcrScanner:
             return list(raw_items), 0
 
         col_votes = self._token_votes.setdefault(column_key, {})
-        cutoff = now_ts - TEMPORAL_VOTE_WINDOW_SEC
+        vote_window = (
+            SETTLE_TEMPORAL_VOTE_WINDOW_SEC
+            if column_key == "settle"
+            else TEMPORAL_VOTE_WINDOW_SEC
+        )
+        cutoff = now_ts - vote_window
         for tok in list(col_votes.keys()):
             dq = col_votes[tok]
             while dq and dq[0] < cutoff:
@@ -640,6 +682,8 @@ class DraftOcrScanner:
     ) -> bool:
         """Returns True when motion-diff gating permits skipping redundant OCR on static frames."""
         if use_settle_lowres_mode:
+            if self._has_pending_verifications():
+                return False
             if self.prev_opp_small_blur is not None and curr_opp_small_blur is not None:
                 diff_opp = cv2.mean(cv2.absdiff(curr_opp_small_blur, self.prev_opp_small_blur))[0]
                 return diff_opp < 6.0 and (now_ts - self.last_ocr_time) < IN_BATTLE_DIFF_INTERVAL
@@ -720,6 +764,9 @@ class DraftOcrScanner:
         ocr_items: list[Any],
         roi_w: int,
         roi_h: int,
+        upper_y_ratio: float = BAN_UPPER_Y_RATIO,
+        target_h: int = 0,
+        filter_left_marquee: bool = False,
     ) -> tuple[list[Any], list[Any]]:
         """Splits full-width Ban-phase OCR boxes into `(raw_my, raw_opp)` using semantic cues + cx.
 
@@ -741,6 +788,8 @@ class DraftOcrScanner:
                 continue
             cx, cy = center
             txt = str(item[1] or "")
+            if any(mq in txt for mq in _WORLD_CHAT_MARQUEE_KEYWORDS):
+                continue
             parsed.append((item, cx, cy, txt))
             has_opp_cue = any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
             has_my_cue = any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS)
@@ -766,8 +815,12 @@ class DraftOcrScanner:
 
         raw_my: list[Any] = []
         raw_opp: list[Any] = []
+        eff_target_h = target_h if target_h > 0 else max(1, roi_h - TOP_BAN_PAD_PX - 4)
+        inv_target_h = 1.0 / float(eff_target_h)
 
         for item, cx, cy, txt in parsed:
+            if any(mq in txt for mq in _WORLD_CHAT_MARQUEE_KEYWORDS):
+                continue
             cx_ratio = cx * inv_w
             has_opp_cue = any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
             has_my_cue = any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS)
@@ -781,6 +834,11 @@ class DraftOcrScanner:
             if any(kw in txt for kw in _GLOBAL_CONTROL_KEYWORDS):
                 raw_opp.append(item)
                 continue
+
+            if filter_left_marquee and cx_ratio < 0.48:
+                cy_game = max(0.0, (cy - TOP_BAN_PAD_PX) * inv_target_h) * upper_y_ratio
+                if cy_game < PICK_TOP_MARQUEE_MAX_Y:
+                    continue
             if any(kw in txt for kw in _GENERIC_BAN_HEADER_KEYWORDS):
                 if cx_ratio < 0.32:
                     raw_my.append(item)
@@ -843,9 +901,13 @@ class DraftOcrScanner:
                 continue
             cx, cy = center
             txt = str(item[1] or "")
+            if any(mq in txt for mq in _WORLD_CHAT_MARQUEE_KEYWORDS):
+                continue
 
+            # Only bypass Y-axis marquee filtering for global controls or explicit Extra-Ban ('加禁') banners;
+            # Pick-phase corner Ban badges must not leak world-chat or invert left/right halves.
             if any(kw in txt for kw in _GLOBAL_CONTROL_KEYWORDS) or any(
-                kw in txt for kw in _GENERIC_BAN_HEADER_KEYWORDS
+                kw in txt for kw in ("加禁", "額外禁", "额外禁")
             ):
                 raw_opp.append(item)
                 continue
@@ -871,6 +933,7 @@ class DraftOcrScanner:
         conf_thresh: float,
         known_thresh: float,
         now_ts: float,
+        filter_left_marquee: bool = False,
     ) -> tuple[list[Any], list[Any]]:
         """Runs distortion-free single-pass OCR across the full upper draft board (`x: 0.01..0.99`)."""
         h_u, w_u = upper_roi_color.shape[:2] if upper_roi_color.ndim >= 2 else (0, 0)
@@ -895,7 +958,14 @@ class DraftOcrScanner:
         all_items = list(ocr_all) if ocr_all else []
 
         if is_ban_mode:
-            raw_my, raw_opp = self._split_ban_phase_ocr(all_items, pad_w, pad_h)
+            raw_my, raw_opp = self._split_ban_phase_ocr(
+                all_items,
+                pad_w,
+                pad_h,
+                upper_y_ratio=upper_y_ratio,
+                target_h=target_h,
+                filter_left_marquee=filter_left_marquee,
+            )
         else:
             raw_my, raw_opp = self._split_pick_phase_ocr(all_items, pad_w, target_h, upper_y_ratio)
 
@@ -926,6 +996,7 @@ class DraftOcrScanner:
         now: float | None = None,
         min_confidence: float | None = None,
         known_token_min_confidence: float | None = None,
+        ally_picks_complete: bool = True,
     ) -> tuple[list[Any], list[Any], bool]:
         """Scans the full upper draft board (or lightweight settlement ROI in active combat)."""
         now_ts = time.time() if now is None else float(now)
@@ -943,11 +1014,12 @@ class DraftOcrScanner:
         is_ban_mode = (not has_locked_opp_ban) or in_post_pick_ban_window
 
         if use_settle_lowres_mode:
-            opp_x_start, opp_x_end = int(w * 0.44), int(w * 0.99)
+            # Widen settlement ROI horizontally so centered '勝利'/'失敗' banners are never bisected
+            opp_x_start, opp_x_end = int(w * 0.22), int(w * 0.99)
             opp_y_end = int(h * BAN_UPPER_Y_RATIO)
             roi_settle_color = screen_color[0:opp_y_end, opp_x_start:opp_x_end]
             curr_opp_small_blur = get_downsampled_blur(
-                screen_gray[0:opp_y_end, int(w * 0.32) : opp_x_end]
+                screen_gray[0:opp_y_end, opp_x_start:opp_x_end]
             )
             curr_my_small_blur: np.ndarray | None = None
         else:
@@ -999,5 +1071,6 @@ class DraftOcrScanner:
             conf_thresh=conf_thresh,
             known_thresh=known_thresh,
             now_ts=now_ts,
+            filter_left_marquee=(in_post_pick_ban_window and not ally_picks_complete),
         )
         return ocr_opp, ocr_my, True

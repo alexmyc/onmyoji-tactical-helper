@@ -88,11 +88,17 @@ class TurnDetector:
         self._last_slot1_circle: tuple[int, int, int] | None = None
         self._last_has_slot1: bool = False
         self._last_slot1_eval_gen: int = -1
+        self._last_confirmed_skill_states: dict[str, bool] = {
+            "s1": False,
+            "s2": False,
+            "s3": False,
+            "s4": False,
+        }
         self.ROI_STATIC_DIFF_THRESH: float = 2.0
         self.ROI_CACHE_MAX_AGE: float = 1.5
 
     def reset_cache(self) -> None:
-        """Clears cached skill-bar ROI diff and slot-mode state on match reset or window resize."""
+        """Clears cached skill-bar ROI diff, confirmation timers, and slot-mode state on match reset."""
         self._prev_bar_small = None
         self._prev_bar_shape = None
         self._last_raw_turn = False
@@ -106,14 +112,22 @@ class TurnDetector:
         self._mode_vote_candidate = None
         self._mode_vote_streak = 0
         self._last_mode_vote_seq = None
+        self.is_turn_confirmed = False
+        self.turn_start_time = 0.0
+        self.turn_loss_time = 0.0
+        self.lockout_end_time = 0.0
+        self.locked_skill_mode = None
+        self._last_confirmed_skill_states = {"s1": False, "s2": False, "s3": False, "s4": False}
 
     def invalidate_skill_mode(self) -> None:
-        """Unlocks cached 3/4-skill mode so consecutive ally turns immediately re-verify `slot_1`."""
+        """Unlocks cached 3/4-skill mode and resets diff cache when consecutive ally turns switch."""
         self.locked_skill_mode = None
         self._mode_vote_candidate = None
         self._mode_vote_streak = 0
         self._last_mode_vote_seq = None
         self._last_slot1_eval_gen = -1
+        self._prev_bar_small = None
+        self._last_frame_seq = None
 
     def _verify_circle_ring_edge(
         self,
@@ -231,8 +245,10 @@ class TurnDetector:
             and self._prev_bar_shape == (roi_h, roi_w)
             and (now - self._last_eval_time) < self.ROI_CACHE_MAX_AGE
         ):
-            diff = cv2.mean(cv2.absdiff(curr_small, self._prev_bar_small))[0]
-            if diff < self.ROI_STATIC_DIFF_THRESH:
+            abs_delta = cv2.absdiff(curr_small, self._prev_bar_small)
+            diff = cv2.mean(abs_delta)[0]
+            left_diff = cv2.mean(abs_delta[:, :16])[0]
+            if diff < self.ROI_STATIC_DIFF_THRESH and left_diff < self.ROI_STATIC_DIFF_THRESH:
                 if frame_seq is not None:
                     self._last_frame_seq = frame_seq
                 return self._last_raw_turn
@@ -343,6 +359,7 @@ class TurnDetector:
                 and (current_time - self.turn_loss_time) >= self.DEACTIVATION_GRACE
             ):
                 self.is_turn_confirmed = False
+                self._last_confirmed_skill_states = {"s1": False, "s2": False, "s3": False, "s4": False}
                 self.invalidate_skill_mode()
                 self.lockout_end_time = current_time + 0.50
 
@@ -695,18 +712,36 @@ class TurnDetector:
 
         return False
 
+    def get_effective_physical_slots(
+        self,
+        img_w: int,
+        img_h: int,
+    ) -> dict[str, tuple[float, float, float, float]]:
+        """Returns normalized physical slot boxes using the live 16:10-adapted `slot_1` circle when active."""
+        slots = dict(self.PHYSICAL_SLOTS)
+        if self._last_has_slot1 and self._last_slot1_circle is not None and img_w > 0 and img_h > 0:
+            s1_cx, s1_cy, s1_r = self._last_slot1_circle
+            half = max(16.0, float(s1_r) * 1.15)
+            slots["slot_1"] = (
+                max(0.0, (s1_cx - half) / float(img_w)),
+                max(0.0, (s1_cy - half) / float(img_h)),
+                min(1.0, (s1_cx + half) / float(img_w)),
+                min(1.0, (s1_cy + half) / float(img_h)),
+            )
+        return slots
+
     def detect_available_skills(
         self,
         screen_color: np.ndarray | None,
         frame_seq: int | None = None,
     ) -> dict[str, bool]:
         """Evaluates skill availability (lit vs. grayed-out/cooldown) via normalized HSV metrics."""
-        if (
-            screen_color is None
-            or not self.is_turn_confirmed
-            or not self._eval_single_frame_turn(screen_color, frame_seq=frame_seq)
-        ):
+        if screen_color is None or not self.is_turn_confirmed:
             return {"s1": False, "s2": False, "s3": False, "s4": False}
+
+        # Preserve last confirmed skill states during the 0.15s DEACTIVATION_GRACE VFX flicker
+        if not self._eval_single_frame_turn(screen_color, frame_seq=frame_seq):
+            return dict(self._last_confirmed_skill_states)
 
         h, w = screen_color.shape[:2]
         mapping = self.get_skill_mapping(screen_color, frame_seq=frame_seq)
@@ -745,4 +780,5 @@ class TurnDetector:
 
             skill_states[logical_name] = self._evaluate_slot_hsv_available(roi)
 
+        self._last_confirmed_skill_states = dict(skill_states)
         return skill_states

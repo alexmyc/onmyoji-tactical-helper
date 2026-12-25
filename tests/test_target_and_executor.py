@@ -268,3 +268,223 @@ def test_f12_kill_switch_and_uipi_warning_and_repository_lookup() -> None:
     assert f12_ex.emergency_stopped is True
     assert reasons and "F12" in reasons[0]
     f12_ex.stop_immediately()
+
+
+def test_p0_target_selector_defaults_and_llm_override_revocation() -> None:
+    """DRIFT-P0-2 & DRIFT-P0-5: Unknown shikigami defaults to S3, alive placeholder enemy is never
+    replaced by dead Slot 1, and LLM cannot override TargetSelector slot/skill or corrupt enemy_target."""
+    from onmyoji_helper.decision.battle_context import BattleContextBuilder
+    from onmyoji_helper.decision.llm_engine import TacticalEngine
+
+    repo = ShikigamiRepository(tags_db=MOCK_TAGS)
+    selector = TargetSelector(repo=repo)
+
+    # 1. Unknown shikigami defaults to S3 (not S1), and alive placeholder Enemy Slot 4 is chosen over dead Slot 1
+    res = selector.select_target(
+        active_shiki_name="未收錄新式神",
+        active_slot="Slot 1",
+        skill_states={"s1": True, "s2": False, "s3": True, "s4": False},
+        my_status={"Slot 1": {"name": "我方1號", "alive": True, "pos": (300, 500)}},
+        opp_status={
+            "Slot 1": {"name": "帝釋天", "alive": False, "pos": (0, 0)},
+            "Slot 4": {"name": "敵方4號", "alive": True, "pos": (950, 260)},
+        },
+        tags_db=repo,
+        is_my_turn=True,
+    )
+    assert res["chosen_skill"] == "S3"
+    assert res["target_slot"] == "Slot 4"
+
+    # 2. BattleContextBuilder ignores locked_target_slot & keeps ally targets out of enemy_target
+    builder = BattleContextBuilder(repo=repo)
+    ally_payload = builder.build_payload(
+        my_status={
+            "Slot 1": {"name": "追月神", "alive": True, "pos": (350, 500)},
+            "Slot 2": {"name": "帝釋天", "alive": True, "pos": (550, 500)},
+        },
+        opp_status={"Slot 1": {"name": "神啟荒", "alive": True, "pos": (850, 260)}},
+        is_my_turn=True,
+        skill_states={"s1": True, "s2": False, "s3": True, "s4": False},
+        locked_target_slot="Slot 2",
+        active_slot="Slot 1",
+        active_shiki_name="追月神",
+    )
+    assert ally_payload["recommended_target_slot"] is None
+    assert ally_payload["enemy_target"] == {}
+    assert ally_payload["recommended_target"]["camp"] == "我方"
+
+    # 3. TacticalEngine ignores LLM attempts to override chosen_skill/target_slot & preserves benign '提示' advice
+    class _OverrideLlama:
+        def create_chat_completion(self, **_kw: object) -> dict[str, object]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"chosen_skill": "S1", "target_slot": "Slot 5", "advice": "先手控制提示：封鎖敵方核心輸出。"}'
+                        }
+                    }
+                ]
+            }
+
+    eng = TacticalEngine(force_rule_only=True)
+    eng.llm = _OverrideLlama()
+    det_payload = builder.build_payload(
+        my_status={"Slot 1": {"name": "帝釋天", "alive": True, "pos": (350, 500)}},
+        opp_status={
+            "Slot 1": {"name": "神啟荒", "alive": True, "pos": (850, 260)},
+            "Slot 2": {"name": "帝釋天", "alive": True, "pos": (660, 260)},
+        },
+        is_my_turn=True,
+        skill_states={"s1": True, "s2": True, "s3": False, "s4": False},
+        active_slot="Slot 1",
+        active_shiki_name="帝釋天",
+    )
+    llm_res = eng.get_tactical_advice(det_payload, mode="LLM")
+    assert llm_res["chosen_skill"] == "S2"
+    assert llm_res["target_slot"] == "Slot 2"
+    assert "先手控制提示" in llm_res["advice"]
+
+
+def test_p0_safety_guard_restart_race_and_partial_click_retry_accounting() -> None:
+    """BUG-P0-1 & BUG-P0-8: Immediate stop+start keeps kill switch alive, and partial click
+    failure still increments attempts_in_current_turn so it cannot bypass MAX_TURN_RETRIES=5."""
+    # 1. Rapid stop -> restart kill-switch within 1ms (old thread still sleeping in 50ms window)
+    reasons: list[str] = []
+    pressed = [False]
+    ex = AutoBattleExecutor(
+        min_turn_cooldown=0.05,
+        retry_cooldown_range=(0.05, 0.06),
+        reaction_delay_range=(0.0, 0.001),
+        inter_click_delay_range=(0.0, 0.001),
+        target_jitter_px=0.0,
+        skill_jitter_px=0.0,
+        input_backend=lambda _a, _x, _y: True,
+        foreground_checker=lambda _h: True,
+        client_to_screen_fn=lambda _h, ix, iy, w, hg: (ix, iy, (0, 0, w, hg)),
+        key_checker=lambda vk: (vk == VK_F12 and pressed[0]),
+        uipi_checker=lambda _h: False,
+    )
+    ex.start_kill_switch_monitor(on_emergency_stop=reasons.append)
+    ex.stop_immediately()
+    ex.start_kill_switch_monitor(on_emergency_stop=reasons.append)
+    time.sleep(0.08)
+    assert ex.safety._kill_monitor_running is True
+    pressed[0] = True
+    time.sleep(0.08)
+    assert ex.emergency_stopped is True
+    assert reasons and "F12" in reasons[0]
+    ex.stop_immediately()
+
+    # 2. Partial click (Step 1 click True, Step 2 target click False) MUST count toward attempts & cooldown!
+    call_num = [0]
+
+    def _partial_click(_act: str, _x: int, _y: int) -> bool:
+        call_num[0] += 1
+        return (call_num[0] % 2) == 1
+
+    td = TurnDetector()
+    partial_ex = AutoBattleExecutor(
+        min_turn_cooldown=0.20,
+        retry_cooldown_range=(0.20, 0.25),
+        reaction_delay_range=(0.0, 0.001),
+        inter_click_delay_range=(0.0, 0.001),
+        target_jitter_px=0.0,
+        skill_jitter_px=0.0,
+        input_backend=_partial_click,
+        foreground_checker=lambda _h: True,
+        client_to_screen_fn=lambda _h, ix, iy, w, hg: (ix, iy, (0, 0, w, hg)),
+        key_checker=lambda _vk: False,
+        uipi_checker=lambda _h: False,
+    )
+    ok_part, _ = partial_ex.execute_turn_action(
+        hwnd=999,
+        img_w=1136,
+        img_h=640,
+        active_shiki_name="帝釋天",
+        chosen_skill="S2",
+        scope="敵方單體",
+        target_slot="Slot 2",
+        target_name="神啟荒",
+        target_is_enemy=True,
+        available_skills={"s1": True, "s2": True},
+        skill_mapping={"s1": "slot_2", "s2": "slot_3"},
+        physical_slots=td.PHYSICAL_SLOTS,
+        my_status={},
+        opp_status={"Slot 2": {"name": "神啟荒", "alive": True, "pos": (740, 260)}},
+        skip_initial_reaction_sleep=True,
+    )
+    assert ok_part is False
+    assert partial_ex.attempts_in_current_turn == 1
+    assert partial_ex.can_execute_this_turn() is False
+
+
+def test_p1_skill_fallback_order_priority_sorting_and_16_10_slot1() -> None:
+    """DRIFT-P1-2: resolve_effective_skill falls back S3 -> S2 -> S4 -> S1 (skipping passives),
+    _pick_alive_slot selects lowest numeric priority, and TurnDetector live slot_1 shifts click coords."""
+    skills_detail = {
+        "S1": {"scope": "敵方單體"},
+        "S2": {"scope": "敵方單體"},
+        "S3": {"scope": "敵方全體"},
+        "S4": {"scope": "自己"},
+    }
+    td = TurnDetector()
+    skill_map = {"s1": "slot_1", "s2": "slot_2", "s3": "slot_3", "s4": "slot_4"}
+    # S3 unavailable, S2 available -> MUST fall back S3 -> S2 (NOT directly S1!)
+    eff_skill, downgraded = AutoBattleExecutor.resolve_effective_skill(
+        chosen_skill="S3",
+        available_skills={"s1": True, "s2": True, "s3": False, "s4": False},
+        skill_mapping=skill_map,
+        skills_detail=skills_detail,
+    )
+    assert eff_skill == "S2" and downgraded is True
+
+    # Passive S2 must be skipped in favor of active S4 -> S1
+    skills_passive_s2 = {
+        "S1": {"scope": "敵方單體"},
+        "S2": {"scope": "被動"},
+        "S3": {"scope": "敵方全體"},
+        "S4": {"scope": "自己"},
+    }
+    eff_skill_2, _ = AutoBattleExecutor.resolve_effective_skill(
+        chosen_skill="S3",
+        available_skills={"s1": True, "s2": True, "s3": False, "s4": True},
+        skill_mapping=skill_map,
+        skills_detail=skills_passive_s2,
+    )
+    assert eff_skill_2 == "S4"
+
+    # Priority-based fallback target when preferred_slot is None: Slot 2 (prio=1) beats Slot 1 (prio=4)
+    prio_map = {"低威脅": 4, "核心控": 1}
+    clicks: list[tuple[str, int, int]] = []
+    ex = _build_test_executor(clicks)
+    # Simulate 16:10 shifted slot_1 center detected at cx=888, cy=746 inside 1280x800 frame
+    td._last_has_slot1 = True
+    td._last_slot1_circle = (888, 746, 30)
+    live_slots = td.get_effective_physical_slots(1280, 800)
+    s1_cx_norm = (live_slots["slot_1"][0] + live_slots["slot_1"][2]) * 0.5
+    assert abs(s1_cx_norm * 1280 - 888) <= 2.0
+
+    ok, _ = ex.execute_turn_action(
+        hwnd=999,
+        img_w=1280,
+        img_h=800,
+        active_shiki_name="追月神",
+        chosen_skill="S1",
+        scope="敵方單體",
+        target_slot=None,
+        target_name="敵方單位",
+        target_is_enemy=True,
+        available_skills={"s1": True, "s2": False, "s3": False, "s4": False},
+        skill_mapping=skill_map,
+        physical_slots=live_slots,
+        my_status={},
+        opp_status={
+            "Slot 1": {"name": "低威脅", "alive": True, "pos": (960, 240)},
+            "Slot 2": {"name": "核心控", "alive": True, "pos": (840, 240)},
+        },
+        skip_initial_reaction_sleep=True,
+        skills_detail=skills_detail,
+        priority_fn=lambda n: prio_map.get(n, 99),
+    )
+    assert ok is True
+    assert clicks == [("click", 888, 746), ("click", 840, 240)]

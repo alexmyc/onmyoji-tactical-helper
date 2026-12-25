@@ -164,3 +164,52 @@ def test_ally_perspective_refresh_dash_outlier_guard_and_partial_camp_rigid_pan(
     assert my_pan["Slot 3"]["alive"] and abs(my_pan["Slot 3"]["pos"][0] - (zoomed_my[3][0] + pan_dx)) <= 12
     assert not my_pan["Slot 5"]["alive"]
 
+
+def test_spatial_tracker_p0_uniform_dp_revival_and_summon_guard() -> None:
+    """BUG-P0-5: Uniform DP skip cost avoids outer-slot bias, revived/occluded unit is re-acquired,
+    and clustered summon + 4 allies never overwrites canonical 5-unit baseline."""
+    parser = StateParser()
+    w, h = 1280, 720
+    # Symmetrical distance test: slot 'Slot 2' (tx=0.50w, radius=0.075w) vs 'Slot 4' (tx=0.60w, radius=0.115w)
+    # Box sits at 0.53w -> 38.4px from Slot 2 vs 89.6px from Slot 4 -> Slot 2 MUST win!
+    slot_targets = [
+        ("Slot 2", w * 0.50, h * 0.30, w * 0.075, True),
+        ("Slot 4", w * 0.60, h * 0.30, w * 0.115, True),
+    ]
+    matches = parser._solve_order_preserving_assignment(
+        slot_targets, [{"cx": w * 0.53, "cy": h * 0.30}]
+    )
+    assert matches and matches[0][0] == "Slot 2"
+
+    # Full 5v5 lock -> Enemy Slot 2 KO past grace (>3.5s) -> Summon + 4 enemies stays rejected -> Revived Slot 2 re-acquired!
+    opp_pts = [(w * r, h * 0.30) for r in (0.30, 0.42, 0.54, 0.66, 0.78)]
+    my_pts = [(w * r, h * 0.63) for r in (0.14, 0.32, 0.50, 0.67, 0.84)]
+    full_boxes = [{"cls": 0, "cx": x, "cy": y} for x, y in opp_pts] + [
+        {"cls": 1, "cx": x, "cy": y} for x, y in my_pts
+    ]
+    parser.parse_frame(MY_DRAFT, OPP_DRAFT, full_boxes, w, h, now=10.0)
+
+    ko_boxes = [
+        b
+        for b in full_boxes
+        if not (b["cls"] == 0 and abs(float(b["cx"]) - opp_pts[2][0]) < 5.0)
+    ]
+    _, opp_ko = parser.parse_frame(MY_DRAFT, OPP_DRAFT, ko_boxes, w, h, now=14.0)
+    assert opp_ko["Slot 2"]["alive"] is False
+
+    # Clustered summon beside Slot 5 creates uneven X-gap ratio > 2.8x -> MUST NOT refresh baseline_opp!
+    summon_boxes = [
+        {"cls": 0, "cx": opp_pts[0][0], "cy": opp_pts[0][1]},
+        {"cls": 0, "cx": opp_pts[0][0] + w * 0.038, "cy": opp_pts[0][1]},
+        {"cls": 0, "cx": opp_pts[1][0], "cy": opp_pts[1][1]},
+        {"cls": 0, "cx": opp_pts[3][0], "cy": opp_pts[3][1]},
+        {"cls": 0, "cx": opp_pts[4][0], "cy": opp_pts[4][1]},
+    ] + [{"cls": 1, "cx": x, "cy": y} for x, y in my_pts]
+    parser.parse_frame(MY_DRAFT, OPP_DRAFT, summon_boxes, w, h, now=14.5)
+    assert abs(parser.baseline_opp["Slot 3"][0] - opp_pts[1][0]) <= 2.0
+
+    # Enemy Slot 2 is revived at its anchor -> Pass 2 re-acquires alive=True!
+    _, opp_revived = parser.parse_frame(MY_DRAFT, OPP_DRAFT, full_boxes, w, h, now=15.0)
+    assert opp_revived["Slot 2"]["alive"] is True
+    assert abs(opp_revived["Slot 2"]["pos"][0] - opp_pts[2][0]) <= 5
+

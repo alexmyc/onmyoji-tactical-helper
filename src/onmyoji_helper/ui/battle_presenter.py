@@ -24,6 +24,35 @@ class BattlePresenter:
         self.ai_ui: AITacticalUI | None = None
         self.overlay_ui: BattleOverlayUI | None = None
         self._last_warn_ts: float = 0.0
+        self._session_epoch: int = 0
+        self._ai_ui_alive: bool = False
+        self._overlay_ui_alive: bool = False
+        self._ai_ui_internal: bool = False
+        self._overlay_ui_internal: bool = False
+
+    def bump_epoch(self) -> int:
+        """Advances the UI session epoch so stale queued `.after(0, ...)` callbacks are dropped."""
+        self._session_epoch += 1
+        return self._session_epoch
+
+    def needs_windows(self, show_overlay: bool) -> bool:
+        """Thread-safe check (zero Tkinter calls) whether advice/HUD creation should be scheduled."""
+        ai_ok = (
+            self._ai_ui_alive
+            if self._ai_ui_internal
+            else (self.ai_ui is not None)
+        )
+        if not ai_ok:
+            return True
+        if show_overlay:
+            ov_ok = (
+                self._overlay_ui_alive
+                if self._overlay_ui_internal
+                else (self.overlay_ui is not None)
+            )
+            if not ov_ok:
+                return True
+        return False
 
     def _warn_throttled(self, message: str) -> None:
         now = time.time()
@@ -39,23 +68,30 @@ class BattlePresenter:
         is_cancelled_fn: Callable[[], bool],
     ) -> None:
         """Schedules creation or refresh of tactical and HUD windows on the main thread."""
+        req_epoch = self._session_epoch
 
         def _create() -> None:
-            if is_cancelled_fn():
+            if req_epoch != self._session_epoch or is_cancelled_fn():
                 return
             try:
                 if self.ai_ui is None or not self.ai_ui.winfo_exists():
                     self.ai_ui = AITacticalUI(root_window, close_callback=on_closed_by_user)
+                    self._ai_ui_internal = True
                 else:
                     self.ai_ui.update_advice("⏳ 正在分析新對局戰術...")
+                self._ai_ui_alive = True
             except Exception as exc:
+                self._ai_ui_alive = False
                 self._warn_throttled(f"⚠️ [BattlePresenter] 建立 AI 戰術面板異常 (不影響主循環): {exc}")
 
             if show_overlay:
                 try:
                     if self.overlay_ui is None or not self.overlay_ui.winfo_exists():
                         self.overlay_ui = BattleOverlayUI(root_window)
+                        self._overlay_ui_internal = True
+                    self._overlay_ui_alive = True
                 except Exception as exc:
+                    self._overlay_ui_alive = False
                     self._warn_throttled(f"⚠️ [BattlePresenter] 建立 Overlay 覆蓋層異常 (不影響主循環): {exc}")
 
         try:
@@ -82,13 +118,21 @@ class BattlePresenter:
         is_cancelled_fn: Callable[[], bool],
     ) -> None:
         """Snapshots frame state (without retaining the 6MB image array) and schedules HUD draw."""
+        req_epoch = self._session_epoch
         my_snap = {k: dict(v) for k, v in my_status.items()}
         opp_snap = {k: dict(v) for k, v in opp_status.items()}
         skills_snap = dict(skill_states)
         mapping_snap = dict(skill_mapping)
 
         def _draw() -> None:
-            if is_cancelled_fn() or self.overlay_ui is None or not self.overlay_ui.winfo_exists():
+            if (
+                req_epoch != self._session_epoch
+                or is_cancelled_fn()
+                or self.overlay_ui is None
+                or not self.overlay_ui.winfo_exists()
+            ):
+                if self._overlay_ui_internal and (self.overlay_ui is None or not self.overlay_ui.winfo_exists()):
+                    self._overlay_ui_alive = False
                 return
             try:
                 self.overlay_ui.sync_position(hwnd)
@@ -136,18 +180,47 @@ class BattlePresenter:
         """Schedules tactical advice text update on the main thread."""
         if root_window is None:
             return
+        req_epoch = self._session_epoch
 
         def _apply() -> None:
-            if not is_cancelled_fn() and self.ai_ui is not None and self.ai_ui.winfo_exists():
+            if req_epoch != self._session_epoch or is_cancelled_fn():
+                return
+            if self.ai_ui is not None and self.ai_ui.winfo_exists():
                 self.ai_ui.update_advice(text)
+            elif self._ai_ui_internal:
+                self._ai_ui_alive = False
 
         try:
             root_window.after(0, _apply)
         except Exception as exc:
             logger.debug(f"[BattlePresenter] Advice text schedule skipped: {exc}")
 
+    def hide_overlay(self, root_window: tk.Tk | None) -> None:
+        """Hides the HUD overlay safely on the main thread when the game is minimized."""
+        ov_ref = self.overlay_ui
+        if root_window is None or ov_ref is None:
+            return
+        req_epoch = self._session_epoch
+
+        def _hide() -> None:
+            if req_epoch != self._session_epoch:
+                return
+            try:
+                if ov_ref.winfo_exists():
+                    ov_ref.clear()
+                    if ov_ref.window.state() == "normal":
+                        ov_ref.window.withdraw()
+            except Exception as exc:
+                logger.debug(f"[BattlePresenter] Overlay hide skipped: {exc}")
+
+        try:
+            root_window.after(0, _hide)
+        except Exception as exc:
+            logger.debug(f"[BattlePresenter] Overlay hide schedule skipped: {exc}")
+
     def reset_blank(self, root_window: tk.Tk | None) -> None:
         """Clears text and overlay canvas elements on match completion."""
+        self.bump_epoch()
         ui_ref = self.ai_ui
         ov_ref = self.overlay_ui
         if root_window is None:
@@ -166,10 +239,15 @@ class BattlePresenter:
 
     def destroy_all(self, root_window: tk.Tk | None) -> None:
         """Destroys both floating windows safely on the main thread."""
+        self.bump_epoch()
         ui_to_destroy = self.ai_ui
         ov_to_destroy = self.overlay_ui
         self.ai_ui = None
         self.overlay_ui = None
+        self._ai_ui_alive = False
+        self._overlay_ui_alive = False
+        self._ai_ui_internal = False
+        self._overlay_ui_internal = False
         if root_window is None:
             return
 

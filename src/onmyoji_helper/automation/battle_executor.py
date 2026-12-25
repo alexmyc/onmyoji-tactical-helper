@@ -75,6 +75,8 @@ class AutoBattleExecutor:
         self._logged_non_fg_key: tuple[int, int] | None = None
         self._uipi_cache: dict[int, bool] = {}
         self._logged_uipi_pid: int | None = None
+        self._last_self_reclaim_ts: float = 0.0
+        self._self_reclaim_cooldown_sec: float = 3.0
 
     @property
     def emergency_stopped(self) -> bool:
@@ -85,6 +87,7 @@ class AutoBattleExecutor:
         return self.safety.attempts_in_current_turn
 
     def reset_for_match(self) -> None:
+        self._last_self_reclaim_ts = 0.0
         self.safety.reset_for_match()
 
     def stop_immediately(self) -> None:
@@ -126,8 +129,25 @@ class AutoBattleExecutor:
             )
         return blocked
 
-    def is_game_window_foreground(self, hwnd: int, allow_reclaim_from_self: bool = False) -> bool:
-        """Verifies game visibility & foreground state (auto-returning focus from self once)."""
+    @staticmethod
+    def _is_cursor_inside_hwnd(fg_hwnd: int) -> bool:
+        """Returns True if the mouse cursor currently rests over `fg_hwnd` (e.g., helper UI)."""
+        try:
+            if not fg_hwnd or not win32gui.IsWindow(fg_hwnd):
+                return False
+            cx, cy = win32gui.GetCursorPos()
+            left, top, right, bottom = win32gui.GetWindowRect(fg_hwnd)
+            return left <= cx <= right and top <= cy <= bottom
+        except Exception:
+            return False
+
+    def is_game_window_foreground(
+        self,
+        hwnd: int,
+        allow_reclaim_from_self: bool = False,
+        force_reclaim_from_self: bool = False,
+    ) -> bool:
+        """Verifies game visibility & foreground state (cooldown-guarded focus return from self)."""
         if self._foreground_checker is not None:
             return bool(self._foreground_checker(hwnd))
         try:
@@ -151,17 +171,22 @@ class AutoBattleExecutor:
             fg_pid = get_window_pid(fg_hwnd) if fg_hwnd else 0
 
             if allow_reclaim_from_self and fg_pid == os.getpid():
-                logger.info(
-                    f"🔄 [AutoExecutor] 前景為助手自身視窗 (pid={fg_pid})，自動將焦點交還給遊戲視窗 (hwnd={game_root})..."
-                )
-                if focus_game_root_window(game_root):
-                    time.sleep(0.08)
-                    fg_after = win32gui.GetForegroundWindow()
-                    if matches_game_foreground(fg_after, hwnd, game_root, game_pid):
-                        self._logged_non_fg_key = None
-                        return True
-                    fg_hwnd = fg_after
-                    fg_pid = get_window_pid(fg_after) if fg_after else 0
+                now_ts = time.time()
+                cursor_on_helper = self._is_cursor_inside_hwnd(fg_hwnd)
+                cooldown_elapsed = (now_ts - self._last_self_reclaim_ts) >= self._self_reclaim_cooldown_sec
+                if force_reclaim_from_self or (cooldown_elapsed and not cursor_on_helper):
+                    self._last_self_reclaim_ts = now_ts
+                    logger.info(
+                        f"🔄 [AutoExecutor] 前景為助手自身視窗 (pid={fg_pid})，自動將焦點交還給遊戲視窗 (hwnd={game_root})..."
+                    )
+                    if focus_game_root_window(game_root):
+                        time.sleep(0.08)
+                        fg_after = win32gui.GetForegroundWindow()
+                        if matches_game_foreground(fg_after, hwnd, game_root, game_pid):
+                            self._logged_non_fg_key = None
+                            return True
+                        fg_hwnd = fg_after
+                        fg_pid = get_window_pid(fg_after) if fg_after else 0
 
             non_fg_key = (int(fg_hwnd or 0), int(fg_pid))
             if non_fg_key != self._logged_non_fg_key:
@@ -237,41 +262,64 @@ class AutoBattleExecutor:
     def _pick_alive_slot(
         pool: dict[str, dict[str, Any]],
         preferred_slot: str | None = None,
+        priority_fn: Callable[[str], int] | None = None,
     ) -> tuple[str | None, str, tuple[int, int]]:
-        """Selects an alive unit with valid non-zero coordinates (`preferred_slot` -> `Slot 1..5`)."""
+        """Selects an alive unit with valid non-zero coordinates (`preferred_slot` -> highest priority)."""
         if not pool:
             return None, "", (0, 0)
 
-        ordered_keys = []
         if preferred_slot and preferred_slot in pool:
-            ordered_keys.append(preferred_slot)
-        for canonical in ("Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"):
-            if canonical in pool and canonical not in ordered_keys:
-                ordered_keys.append(canonical)
-        for extra_k in pool:
-            if extra_k not in ordered_keys:
-                ordered_keys.append(extra_k)
+            pref_info = pool[preferred_slot]
+            pref_pos = pref_info.get("pos", (0, 0))
+            if pref_info.get("alive", False) and pref_pos and pref_pos != (0, 0):
+                return (
+                    preferred_slot,
+                    str(pref_info.get("name", preferred_slot)),
+                    (int(pref_pos[0]), int(pref_pos[1])),
+                )
 
-        for slot_k in ordered_keys:
-            info = pool.get(slot_k, {})
+        alive_candidates: list[tuple[int, int, str, str, tuple[int, int]]] = []
+        canonical_order = {"Slot 1": 0, "Slot 2": 1, "Slot 3": 2, "Slot 4": 3, "Slot 5": 4}
+        for idx, (slot_k, info) in enumerate(pool.items()):
             pos = info.get("pos", (0, 0))
-            if info.get("alive", False) and pos and pos != (0, 0):
-                return slot_k, str(info.get("name", slot_k)), (int(pos[0]), int(pos[1]))
-        return None, "", (0, 0)
+            if not (info.get("alive", False) and pos and pos != (0, 0)):
+                continue
+            unit_name = str(info.get("name", slot_k))
+            prio = int(priority_fn(unit_name)) if priority_fn is not None else 99
+            ord_idx = canonical_order.get(slot_k, 10 + idx)
+            alive_candidates.append((prio, ord_idx, slot_k, unit_name, (int(pos[0]), int(pos[1]))))
+
+        if not alive_candidates:
+            return None, "", (0, 0)
+        alive_candidates.sort(key=lambda item: (item[0], item[1]))
+        _, _, best_slot, best_name, best_pos = alive_candidates[0]
+        return best_slot, best_name, best_pos
 
     @staticmethod
     def resolve_effective_skill(
         chosen_skill: str,
         available_skills: dict[str, bool],
         skill_mapping: dict[str, str | None],
+        skills_detail: dict[str, Any] | None = None,
     ) -> tuple[str, bool]:
-        """Validates chosen skill and gracefully downgrades unavailable S2/S3/S4 to S1."""
+        """Validates chosen skill and falls back `S3 -> S2 -> S4 -> S1` when `skills_detail` is supplied."""
         desired = str(chosen_skill or "S1").strip().lower()
         if desired not in ("s1", "s2", "s3", "s4"):
             desired = "s1"
 
         if skill_mapping.get(desired) is not None and bool(available_skills.get(desired, False)):
             return desired.upper(), False
+
+        if skills_detail is not None:
+            for cand in ("s3", "s2", "s4", "s1"):
+                if skill_mapping.get(cand) is None or not bool(available_skills.get(cand, False)):
+                    continue
+                if cand != "s1":
+                    sk_info = skills_detail.get(cand.upper(), {}) or skills_detail.get(cand, {})
+                    sk_scope = str(sk_info.get("scope", "")).strip()
+                    if any(kw in sk_scope for kw in ("被動", "無")):
+                        continue
+                return cand.upper(), (cand != desired)
 
         if desired != "s1" and skill_mapping.get("s1") is not None:
             return "S1", True
@@ -300,6 +348,8 @@ class AutoBattleExecutor:
         opp_status: dict[str, dict[str, Any]],
         crop: CropOffset | None = None,
         skip_initial_reaction_sleep: bool = False,
+        skills_detail: dict[str, Any] | None = None,
+        priority_fn: Callable[[str], int] | None = None,
     ) -> tuple[bool, str]:
         """Executes one complete Onmyoji turn in **Skill-First → Target-Second** order."""
         if not self.can_execute_this_turn():
@@ -315,6 +365,7 @@ class AutoBattleExecutor:
             chosen_skill=chosen_skill,
             available_skills=available_skills,
             skill_mapping=skill_mapping,
+            skills_detail=skills_detail,
         )
         phys_slot = skill_mapping.get(effective_skill.lower())
         if not phys_slot or phys_slot not in physical_slots:
@@ -329,9 +380,24 @@ class AutoBattleExecutor:
             effective_scope = "敵方單體"
             effective_target_is_enemy = True
             if not effective_target_slot or not target_is_enemy:
-                picked_slot, picked_name, _ = self._pick_alive_slot(opp_status)
+                picked_slot, picked_name, _ = self._pick_alive_slot(opp_status, priority_fn=priority_fn)
                 effective_target_slot = picked_slot
                 effective_target_name = picked_name
+        elif downgraded and skills_detail is not None:
+            fb_info = (
+                skills_detail.get(effective_skill, {})
+                or skills_detail.get(effective_skill.lower(), {})
+            )
+            fb_scope = str(fb_info.get("scope", "")).strip()
+            if fb_scope:
+                effective_scope = fb_scope
+                if "我方" in fb_scope or "友方" in fb_scope or fb_scope == "自己":
+                    effective_target_is_enemy = False
+                elif "敵方" in fb_scope:
+                    effective_target_is_enemy = True
+                if bool(effective_target_is_enemy) != bool(target_is_enemy):
+                    effective_target_slot = None
+                    effective_target_name = ""
 
         is_aoe_skill = ("全體" in effective_scope) or ("群" in effective_scope)
         if is_aoe_skill:
@@ -350,7 +416,9 @@ class AutoBattleExecutor:
 
         # Resolve confirmation target across single-target, AoE (enemy/ally), and self scopes
         pool = my_status if effective_scope == "自己" else (opp_status if effective_target_is_enemy else my_status)
-        picked_slot, picked_name, pos = self._pick_alive_slot(pool, preferred_slot=effective_target_slot)
+        picked_slot, picked_name, pos = self._pick_alive_slot(
+            pool, preferred_slot=effective_target_slot, priority_fn=priority_fn
+        )
         target_mapped: MappedScreenPoint | None = None
         if picked_slot is not None and pos != (0, 0):
             effective_target_slot = picked_slot
@@ -373,11 +441,15 @@ class AutoBattleExecutor:
         if target_mapped is not None:
             inter_sec = random.uniform(*self.inter_click_delay_range)
             if not self._interruptible_sleep(inter_sec, hwnd):
+                if not self.safety.emergency_stopped and not self.safety.stop_event.is_set():
+                    self.safety.mark_action_executed()
                 return False, ""
 
             tx, ty, t_bounds = target_mapped
             jtx, jty = CoordinateMapper.apply_gaussian_jitter(tx, ty, self.target_jitter_px, t_bounds)
             if not self._humanized_click(hwnd, jtx, jty):
+                if not self.safety.emergency_stopped and not self.safety.stop_event.is_set():
+                    self.safety.mark_action_executed()
                 return False, ""
 
         self.safety.mark_action_executed()

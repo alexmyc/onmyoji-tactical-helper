@@ -119,21 +119,31 @@ class StateParser:
         screen_width: int,
         screen_height: int,
         is_enemy: bool,
+        tight_coherence: bool = False,
     ) -> bool:
-        """Verifies 5 X-sorted detections form a coherent resting combat formation (not mid-dash)."""
+        """Verifies 5 X-sorted detections form a coherent resting combat formation (not mid-dash or summon)."""
         if len(boxes) != 5 or screen_width <= 0 or screen_height <= 0:
             return False
 
         xs = [float(b["cx"]) for b in boxes]
         ys = [float(b["cy"]) for b in boxes]
-        if not all((xs[i + 1] - xs[i]) >= (screen_width * 0.03) for i in range(4)):
+        gaps = [xs[i + 1] - xs[i] for i in range(4)]
+        if not all(g >= (screen_width * 0.03) for g in gaps):
+            return False
+
+        min_gap = min(gaps)
+        max_gap = max(gaps)
+        max_gap_ratio = 2.8 if tight_coherence else 3.5
+        if max_gap > (min_gap * max_gap_ratio):
             return False
 
         x_span = xs[4] - xs[0]
         y_span = max(ys) - min(ys)
         if is_enemy:
-            return (screen_width * 0.22) <= x_span <= (screen_width * 0.85) and y_span <= (screen_height * 0.26)
-        return (screen_width * 0.34) <= x_span <= (screen_width * 0.88) and y_span <= (screen_height * 0.32)
+            max_y_span = screen_height * (0.18 if tight_coherence else 0.26)
+            return (screen_width * 0.22) <= x_span <= (screen_width * 0.85) and y_span <= max_y_span
+        max_y_span = screen_height * (0.22 if tight_coherence else 0.32)
+        return (screen_width * 0.34) <= x_span <= (screen_width * 0.88) and y_span <= max_y_span
 
     @staticmethod
     def _adaptive_ema_alpha(delta_px: float, base_alpha: float) -> float:
@@ -252,12 +262,18 @@ class StateParser:
         match_radius: float,
         screen_width: int = 1280,
         match_hints: dict[str, tuple[float, float]] | None = None,
+        active_slots: set[str] | None = None,
     ) -> tuple[dict[str, tuple[float, float]], bool]:
         """Estimates sanity-bounded 2D partial affine transform (with median-shift fallback)."""
         predicted: dict[str, tuple[float, float]] = {}
         if len(boxes) < 2 or not baseline:
             return predicted, False
 
+        eligible_slots = (
+            active_slots
+            if (active_slots is not None and len(active_slots) >= 2)
+            else set(baseline.keys())
+        )
         src_pts: list[tuple[float, float]] = []
         dst_pts: list[tuple[float, float]] = []
         used_slots: set[str] = set()
@@ -265,7 +281,7 @@ class StateParser:
             best_slot: str | None = None
             min_d = float("inf")
             for slot_key, base_pos in baseline.items():
-                if slot_key in used_slots:
+                if slot_key in used_slots or slot_key not in eligible_slots:
                     continue
                 ref_pos = match_hints.get(slot_key, base_pos) if match_hints else base_pos
                 d = float(math.hypot(float(b["cx"]) - ref_pos[0], float(b["cy"]) - ref_pos[1]))
@@ -337,6 +353,9 @@ class StateParser:
         if n_slots == 0 or n_boxes == 0:
             return []
 
+        # Uniform skip penalty prevents outer wider-radius slots from stealing closer inner boxes
+        uniform_skip_cost = max(t[3] for t in slot_targets) + 1.0
+
         # dp[i][j] = minimum total cost for slots[0..i-1] and boxes[0..j-1]
         inf = 1e12
         dp = [[inf] * (n_boxes + 1) for _ in range(n_slots + 1)]
@@ -347,16 +366,14 @@ class StateParser:
         for j in range(n_boxes + 1):
             dp[0][j] = 0.0
         for i in range(1, n_slots + 1):
-            skip_cost = slot_targets[i - 1][3] + 1.0
-            dp[i][0] = dp[i - 1][0] + skip_cost
+            dp[i][0] = dp[i - 1][0] + uniform_skip_cost
             parent[i][0] = (i - 1, 0, -1.0)
 
         for i in range(1, n_slots + 1):
             _, tx, ty, radius, has_2d = slot_targets[i - 1]
-            skip_cost = radius + 1.0
             for j in range(1, n_boxes + 1):
                 # Option 1: skip slot i-1
-                best_val = dp[i - 1][j] + skip_cost
+                best_val = dp[i - 1][j] + uniform_skip_cost
                 best_step: tuple[int, int, float] = (i - 1, j, -1.0)
 
                 # Option 2: skip box j-1
@@ -472,9 +489,26 @@ class StateParser:
         screen_width: int,
         actual_h: int,
         is_enemy: bool,
+        last_seen: dict[str, float] | None = None,
+        current_time: float = 0.0,
+        grace_period: float = 3.5,
     ) -> bool:
         """Refreshes canonical 5-unit camp baseline when all 5 detections form a coherent resting line."""
-        if not self._is_valid_five_unit_formation(boxes, screen_width, actual_h, is_enemy=is_enemy):
+        has_expired_ko = bool(
+            len(baseline) == 5
+            and last_seen
+            and any(
+                ts > 0.0 and (current_time - ts) >= grace_period
+                for ts in last_seen.values()
+            )
+        )
+        if not self._is_valid_five_unit_formation(
+            boxes,
+            screen_width,
+            actual_h,
+            is_enemy=is_enemy,
+            tight_coherence=has_expired_ko,
+        ):
             return False
 
         if is_enemy or self.baseline_w <= 0:
@@ -535,12 +569,18 @@ class StateParser:
         predicted_pos: dict[str, tuple[float, float]] = {}
         affine_used = False
         if len(baseline) >= 3:
+            active_slots = {
+                s
+                for s in baseline
+                if not last_seen or (current_time - last_seen.get(s, 0.0)) < grace_period
+            }
             predicted_pos, affine_used = self._estimate_affine_predictions(
                 boxes,
                 baseline,
                 screen_width * 0.115,
                 screen_width=screen_width,
                 match_hints=aligned_hints,
+                active_slots=active_slots if len(active_slots) >= 2 else None,
             )
         return aligned_hints, predicted_pos, affine_used
 
@@ -622,6 +662,59 @@ class StateParser:
             status_dict[slot_name]["alive"] = True
             status_dict[slot_name]["pos"] = (int(round(sm_x)), int(round(sm_y)))
             last_seen[slot_name] = current_time
+
+        # Pass 2: rescue genuinely revived or >3.5s occluded units via strict order-consistent anchor match
+        if exclude_defeated and len(assigned_boxes) < len(boxes):
+            leftover_boxes = [i for i in range(len(boxes)) if i not in assigned_boxes]
+            slot_order_map = {s: idx for idx, (s, _) in enumerate(slot_anchors)}
+            assigned_order_xs = sorted(
+                (slot_order_map[s], float(boxes[bi]["cx"]))
+                for s, bi, _ in matches
+                if s in slot_order_map
+            )
+            revival_targets: list[tuple[str, float, float, float, bool]] = []
+            for slot_idx, (slot_name, anchor_ratio) in enumerate(slot_anchors):
+                if slot_name not in defeated_slots or slot_name in assigned_slots:
+                    continue
+                target_pos = (
+                    predicted_pos.get(slot_name)
+                    or aligned_hints.get(slot_name)
+                    or baseline.get(slot_name)
+                    or smooth_pos.get(slot_name)
+                )
+                tx = target_pos[0] if target_pos else (anchor_ratio * screen_width)
+                ty = target_pos[1] if target_pos else 0.0
+                base_r = (
+                    self._opp_slot_radius(slot_idx, tx, screen_width)
+                    if is_enemy
+                    else self._ally_slot_radius(slot_idx, screen_width)
+                )
+                revive_radius = min(base_r * 0.65, screen_width * 0.065)
+                revival_targets.append((slot_name, tx, ty, revive_radius, target_pos is not None))
+
+            if revival_targets and leftover_boxes:
+                leftover_box_dicts = [boxes[i] for i in leftover_boxes]
+                revival_matches = self._solve_order_preserving_assignment(revival_targets, leftover_box_dicts)
+                for slot_name, rel_idx, m_dist in revival_matches:
+                    orig_b_idx = leftover_boxes[rel_idx]
+                    box = boxes[orig_b_idx]
+                    raw_x, raw_y = float(box["cx"]), float(box["cy"])
+                    s_ord = slot_order_map.get(slot_name, -1)
+                    prev_xs = [px for p_ord, px in assigned_order_xs if p_ord < s_ord]
+                    next_xs = [nx for n_ord, nx in assigned_order_xs if n_ord > s_ord]
+                    if prev_xs and raw_x <= max(prev_xs):
+                        continue
+                    if next_xs and raw_x >= min(next_xs):
+                        continue
+                    assigned_slots.add(slot_name)
+                    assigned_boxes.add(orig_b_idx)
+                    residuals.append(m_dist)
+                    smooth_pos[slot_name] = (raw_x, raw_y)
+                    if slot_name not in baseline:
+                        baseline[slot_name] = (raw_x, raw_y)
+                    status_dict[slot_name]["alive"] = True
+                    status_dict[slot_name]["pos"] = (int(round(raw_x)), int(round(raw_y)))
+                    last_seen[slot_name] = current_time
 
         return assigned_slots, assigned_boxes, residuals
 
@@ -746,10 +839,12 @@ class StateParser:
         opp_five_refreshed = self._refresh_five_unit_baseline(
             enemy_boxes, self.OPP_SLOT_ANCHORS, self.baseline_opp, self.smooth_pos_opp,
             screen_width, actual_h, is_enemy=True,
+            last_seen=self.last_seen_opp, current_time=current_time, grace_period=self.OPP_GRACE_PERIOD,
         )
         my_five_refreshed = self._refresh_five_unit_baseline(
             ally_boxes, self.MY_SLOT_ANCHORS, self.baseline_my, self.smooth_pos_my,
             screen_width, actual_h, is_enemy=False,
+            last_seen=self.last_seen_my, current_time=current_time, grace_period=self.MY_GRACE_PERIOD,
         )
 
         # 2. Rigid camera-pan pre-alignment + sanity-bounded 2D partial affine predictions

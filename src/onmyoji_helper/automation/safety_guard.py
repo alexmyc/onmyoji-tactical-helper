@@ -42,6 +42,7 @@ class SafetyGuard:
 
         self._kill_monitor_thread: threading.Thread | None = None
         self._kill_monitor_running: bool = False
+        self._monitor_gen: int = 0
         self._on_emergency_callback: Callable[[str], None] | None = None
 
     @property
@@ -79,25 +80,35 @@ class SafetyGuard:
         on_emergency_stop: Callable[[str], None] | None = None,
     ) -> None:
         """Starts the low-CPU global `50 ms` `F12` / `ESC` emergency kill-switch daemon thread."""
-        self._on_emergency_callback = on_emergency_stop
-        self._emergency_stopped = False
-        self._emergency_reason = ""
-        self.stop_event.clear()
+        with self._lock:
+            self._on_emergency_callback = on_emergency_stop
+            self._emergency_stopped = False
+            self._emergency_reason = ""
+            self.stop_event.clear()
 
-        if self._kill_monitor_thread and self._kill_monitor_thread.is_alive():
-            return
+            if (
+                self._kill_monitor_running
+                and self._kill_monitor_thread is not None
+                and self._kill_monitor_thread.is_alive()
+            ):
+                return
 
-        self._kill_monitor_running = True
-        self._kill_monitor_thread = threading.Thread(
-            target=self._kill_switch_loop,
-            name="RedModeKillSwitch",
-            daemon=True,
-        )
-        self._kill_monitor_thread.start()
+            self._monitor_gen += 1
+            gen = self._monitor_gen
+            self._kill_monitor_running = True
+            self._kill_monitor_thread = threading.Thread(
+                target=self._kill_switch_loop,
+                args=(gen,),
+                name="RedModeKillSwitch",
+                daemon=True,
+            )
+            self._kill_monitor_thread.start()
 
     def stop_kill_switch_monitor(self) -> None:
         """Signals the kill-switch monitor loop to exit."""
-        self._kill_monitor_running = False
+        with self._lock:
+            self._kill_monitor_running = False
+            self._monitor_gen += 1
 
     def trigger_emergency_stop(self, reason: str = "按下緊急煞車熱鍵") -> None:
         """Engages emergency brake immediately and invokes the downgrade callback once."""
@@ -108,8 +119,9 @@ class SafetyGuard:
                 self._emergency_reason = reason
                 self.stop_event.set()
                 should_notify = True
+            self._kill_monitor_running = False
+            self._monitor_gen += 1
 
-        self._kill_monitor_running = False
         if should_notify:
             logger.warning(f"🛑 [AutoExecutor] 緊急煞車觸發：{reason}")
             cb = self._on_emergency_callback
@@ -131,11 +143,19 @@ class SafetyGuard:
             return True
         return False
 
-    def _kill_switch_loop(self) -> None:
-        while self._kill_monitor_running and not self.stop_event.is_set():
+    def _kill_switch_loop(self, gen: int = 0) -> None:
+        while True:
+            with self._lock:
+                still_active = (
+                    self._kill_monitor_running
+                    and self._monitor_gen == gen
+                    and not self.stop_event.is_set()
+                )
+            if not still_active:
+                break
             if self.poll_kill_switch_once():
                 break
-            time.sleep(0.05)
+            self.stop_event.wait(timeout=0.05)
 
     def observe_turn_state(self, is_my_turn: bool) -> None:
         """Resets per-turn retry counter once `is_my_turn` transitions `True -> False`."""

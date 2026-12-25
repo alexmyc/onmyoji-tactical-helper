@@ -258,3 +258,86 @@ def test_ban_fragment_precedence_inplace_ban_upgrade_and_pick_phase_bare_ban_bad
     assert s2.opp_ban == "SP閻"
     assert s2.opp_draft == []
 
+
+def test_traditional_canonical_short_name_and_mid_draft_ban_badge_immunity() -> None:
+    """DRIFT-P0-3 & DRIFT-P0-4: Traditional multi-char short names never leak Simplified,
+    and Pick 1..4 drafts never reset on top-corner '禁用'/'禁選' badges while picks are visible."""
+    from onmyoji_helper.domain.draft_matcher import ShikigamiDraftMatcher
+
+    trad_dict = [
+        ("紡願緣結神", "SP緣"),
+        ("紅葉", "SP葉"),
+        ("封陽君", "封"),
+        ("不知火", "離"),
+        ("天照", "神"),
+        ("須佐之男", "須"),
+    ]
+    matcher = ShikigamiDraftMatcher(trad_dict, multi_char_shorts=["SP缘", "SP叶", "SP06"])
+    # Matching Traditional or Simplified OCR text MUST emit canonical Traditional 'SP緣' / 'SP葉'
+    assert matcher.match_text("SP緣") is not None and matcher.match_text("SP緣").short_name == "SP緣"  # type: ignore[union-attr]
+    assert matcher.match_text("SP缘") is not None and matcher.match_text("SP缘").short_name == "SP緣"  # type: ignore[union-attr]
+    assert matcher.match_text("SP葉") is not None and matcher.match_text("SP葉").short_name == "SP葉"  # type: ignore[union-attr]
+    assert matcher.match_text("SP叶") is not None and matcher.match_text("SP叶").short_name == "SP葉"  # type: ignore[union-attr]
+
+    # Mid-draft Picks 1..4: visible board picks + corner '禁用'/'禁選'/'我方禁' badge MUST NOT wipe draft!
+    fsm = DraftStateMachine()
+    fsm.step(_tok("禁選封陽君"), [], trad_dict, my_ban="禪", now=10.0)
+    fsm.step(_tok("不知火"), _tok("天照"), trad_dict, my_ban="禪", now=12.0)
+    assert fsm.opp_draft == ["離"] and fsm.my_draft == ["神"]
+
+    snap_mid, _ = fsm.step(
+        _tok("禁用", "對方禁", "不知火", "須佐之男"),
+        _tok("我方禁", "天照", "SP緣"),
+        trad_dict,
+        my_ban="禪",
+        now=13.0,
+    )
+    assert snap_mid.should_reset_battle is False
+    assert snap_mid.opp_draft == ["離", "須"]
+    assert snap_mid.my_draft == ["神", "SP緣"]
+
+
+def test_p1_ally_right_to_left_order_empty_sleep_timeout_and_simplified_lobby() -> None:
+    """DRIFT-P1-1 & BUG-P1-7: Real left-to-right ally OCR geometry appends right-to-left (Slot 1 first),
+    empty frames honor IDLE_SLEEP_TIMEOUT/PARTIAL_DRAFT_TIMEOUT, and Simplified '阴阳师' resets post-match."""
+    fsm = DraftStateMachine()
+    fsm.step(_tok("禁選封陽君"), [], SORTED_DICT, my_ban="禪", now=10.0)
+
+    # Leftmost box (cx=120) is Slot 2 '須佐之男'; rightmost box (cx=320) is Slot 1 '不知火' -> '離' MUST precede '須'!
+    ally_geom_boxes = [
+        ([[100.0, 80.0], [140.0, 80.0], [140.0, 110.0], [100.0, 110.0]], "須佐之男", 0.96),
+        ([[300.0, 80.0], [340.0, 80.0], [340.0, 110.0], [300.0, 110.0]], "不知火", 0.96),
+    ]
+    opp_geom_boxes = [
+        ([[700.0, 80.0], [740.0, 80.0], [740.0, 110.0], [700.0, 110.0]], "鈴鹿御前", 0.96),
+        ([[820.0, 80.0], [860.0, 80.0], [860.0, 110.0], [820.0, 110.0]], "大夜摩天閻魔", 0.96),
+    ]
+    snap, _ = fsm.step(opp_geom_boxes, ally_geom_boxes, SORTED_DICT, my_ban="禪", now=12.0)
+    assert snap.my_draft == ["離", "須"]
+
+    # Partial draft timeout on completely empty frames transitions ACTIVE_DRAFT -> SLEEP
+    fsm.step([], [], SORTED_DICT, my_ban="禪", now=120.0)
+    assert fsm.phase == DraftPhase.SLEEP
+
+    # Empty BAN_WAITING wakes up and sleeps cleanly after IDLE_SLEEP_TIMEOUT even with empty OCR
+    fsm2 = DraftStateMachine()
+    fsm2.step(_tok("禁選中"), [], SORTED_DICT, my_ban="禪", now=10.0)
+    assert fsm2.phase == DraftPhase.BAN_WAITING
+    fsm2.step([], [], SORTED_DICT, my_ban="禪", now=40.0)
+    assert fsm2.phase == DraftPhase.SLEEP
+
+    # Simplified lobby keyword '阴阳师' triggers post-match reset once guard elapsed
+    fsm3 = DraftStateMachine()
+    fsm3.step(_tok("禁選封陽君"), [], SORTED_DICT, my_ban="禪", now=10.0)
+    for i, (oc, mc) in enumerate(
+        zip(
+            ["不知火", "鈴鹿御前", "須佐之男", "大夜摩天閻魔", "八岐大蛇"],
+            ["須佐之男", "不知火", "荒骷髏", "鈴鹿御前", "八岐大蛇"],
+            strict=True,
+        )
+    ):
+        fsm3.step(_tok(oc), _tok(mc), SORTED_DICT, my_ban="禪", now=12.0 + i)
+    end_snap, _ = fsm3.step(_tok("阴阳师"), [], SORTED_DICT, my_ban="禪", now=90.0, is_combat_active=False)
+    assert end_snap.should_reset_battle is True
+    assert end_snap.opp_draft == []
+

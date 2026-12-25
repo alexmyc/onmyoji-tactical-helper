@@ -38,6 +38,12 @@ if sys.platform == "win32":
     _get_window_long.restype = _LONG_PTR
     _set_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int, _LONG_PTR]
     _set_window_long.restype = _LONG_PTR
+    _user32.GetParent.argtypes = [ctypes.c_void_p]
+    _user32.GetParent.restype = ctypes.c_void_p
+    _user32.IsIconic.argtypes = [ctypes.c_void_p]
+    _user32.IsIconic.restype = ctypes.c_int
+    _user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+    _user32.AttachThreadInput.restype = ctypes.c_int
 else:
     _user32 = None
     _get_window_long = None

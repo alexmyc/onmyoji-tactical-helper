@@ -729,3 +729,91 @@ def test_match_end_paths_release_local_llm_and_reload_cleanly_for_next_match(
     assert mgr.models.tactical_engine is None
     assert mgr.models.unload_all(expected_epoch=mgr.models.get_epoch()) is True
     assert mgr.models.yolo_model is None
+
+
+def test_p0_post_join_unload_epoch_and_five_pick_template_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BUG-P0-2 & BUG-P0-3: Unloading still succeeds when ensure_loaded() bumps epoch inside battle_thread
+    before join(), and fallback template capture refuses partial (<5) cur_my_draft."""
+    import threading
+
+    from onmyoji_helper.decision.llm_engine import TacticalEngine
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    mgr = AITacticalManager(repository=repo)
+    monkeypatch.setattr(mgr.models, "purge_cuda_cache", lambda: None)
+
+    class _FakeCloseLlama:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake_llm = _FakeCloseLlama()
+
+    def _late_bump_worker() -> None:
+        time.sleep(0.03)
+        eng = TacticalEngine(force_rule_only=True)
+        eng.llm = fake_llm
+        mgr.models.tactical_engine = eng
+        with mgr.models._state_lock:
+            mgr.models._lifecycle_epoch += 1
+
+    mgr.is_active_session = True
+    mgr.battle_thread = threading.Thread(target=_late_bump_worker, daemon=True)
+    mgr.battle_thread.start()
+    mgr.reset_for_next_match()
+    assert fake_llm.closed is True
+    assert mgr.models.tactical_engine is None
+
+    # BUG-P0-3: _try_capture_fallback_draft_templates skips locking when len(cur_my_draft) < 5
+    w, h = 1182, 666
+    draft_frame, _ = _build_draft_and_combat_frames(mgr.turn_detector, mgr.action_bar_detector, w, h)
+    mgr.battle_has_started = False
+    mgr.session_start_time = time.time()
+    mgr._try_capture_fallback_draft_templates(
+        draft_frame, ["葛", "帝", "骷", "閻"], from_five_picks_lock=True, is_my_turn=False, current_time=time.time()
+    )
+    assert mgr.action_bar_detector.has_locked_templates is False
+
+    mgr._try_capture_fallback_draft_templates(
+        draft_frame, ["葛", "帝", "骷", "閻", "連"], from_five_picks_lock=True, is_my_turn=False, current_time=time.time()
+    )
+    assert mgr.action_bar_detector.has_locked_templates is True
+
+
+def test_p1_presenter_epoch_guard_and_match_ended_fsm_sync() -> None:
+    """BUG-P1-6 & BUG-P1-7: BattlePresenter drops stale queued UI updates after destroy_all(),
+    provides thread-safe needs_windows(), and consume_match_ended() signals ocr_worker after reset_to_blank()."""
+    from onmyoji_helper.ui.battle_presenter import BattlePresenter
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    mgr = AITacticalManager(repository=repo)
+
+    # Queue advice callback before destroy_all(), execute it AFTER destroy_all() -> MUST drop silently!
+    queued: list[Callable[[], None]] = []
+
+    class _DeferredRoot:
+        def after(self, _ms: int, fn: Callable[..., Any], *args: Any) -> str:
+            queued.append(lambda: fn(*args))
+            return "id"
+
+    presenter = BattlePresenter()
+    panel = _WindowStub()
+    presenter.ai_ui = panel  # type: ignore[assignment]
+    presenter.schedule_advice_text(_DeferredRoot(), "stale match advice", lambda: False)  # type: ignore[arg-type]
+    assert len(queued) == 1
+    presenter.destroy_all(None)
+    queued[0]()
+    assert panel.text == ""
+    assert presenter.needs_windows(show_overlay=True) is True
+
+    # BUG-P1-7: reset_to_blank sets _match_ended_event once for _draft_ocr_worker
+    mgr.is_active_session = True
+    mgr.reset_to_blank(None)
+    assert mgr.consume_match_ended() is True
+    assert mgr.consume_match_ended() is False

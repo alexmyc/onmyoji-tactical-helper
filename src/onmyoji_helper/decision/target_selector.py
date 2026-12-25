@@ -173,15 +173,20 @@ class TargetSelector:
         exclude_slot: str | None = None,
     ) -> tuple[str | None, str, str]:
         """Filters alive units by preferred combat role and ascending static priority."""
-        alive_units: list[dict[str, Any]] = []
+        named_alive: list[dict[str, Any]] = []
+        placeholder_alive: list[dict[str, Any]] = []
+        placeholder_tag = "敵方" if is_enemy else "我方"
+
         for slot, info in status_dict.items():
             if exclude_slot and slot == exclude_slot:
                 continue
             name = str(info.get("name", ""))
             is_alive = bool(info.get("alive", False))
-            if is_alive and name and ("敵方" not in name if is_enemy else "我方" not in name):
+            if not is_alive:
+                continue
+            if name and (placeholder_tag not in name):
                 t_info = repo.get_tag_info(name)
-                alive_units.append(
+                named_alive.append(
                     {
                         "slot": slot,
                         "name": name,
@@ -189,11 +194,26 @@ class TargetSelector:
                         "priority": int(t_info["priority"]),
                     }
                 )
+            else:
+                placeholder_alive.append(
+                    {
+                        "slot": slot,
+                        "name": name or f"{placeholder_tag}單位",
+                        "role": "一般單位",
+                        "priority": 99,
+                    }
+                )
+
+        alive_units = named_alive if named_alive else placeholder_alive
 
         if not alive_units:
-            if exclude_slot and exclude_slot in status_dict:
+            if exclude_slot and exclude_slot in status_dict and status_dict[exclude_slot].get("alive", False):
                 my_name = str(status_dict[exclude_slot].get("name", "我方單位"))
                 return exclude_slot, my_name, "一般單位"
+            for slot, info in status_dict.items():
+                if info.get("alive", False):
+                    fallback_name = str(info.get("name", "")) or f"{placeholder_tag}單位"
+                    return slot, fallback_name, "一般單位"
             return "Slot 1", ("敵方單位" if is_enemy else "我方單位"), "一般單位"
 
         if role_pref_list and isinstance(role_pref_list, list):

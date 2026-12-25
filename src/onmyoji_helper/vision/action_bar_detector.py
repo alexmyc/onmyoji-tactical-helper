@@ -17,6 +17,9 @@ class ActionBarDetector:
     # Calibrated confidence threshold (`0.15`), accounting for rectangular draft card
     # portraits vs. circular butterfly-framed action-bar turn indicators.
     CONF_THRESHOLD: float = 0.15
+    # Top1-vs-Top2 separation check in the weak [0.15, 0.32) band to reject flat Onmyoji 6th-unit turns
+    LOW_CONF_MARGIN_CEILING: float = 0.32
+    LOW_CONF_MIN_MARGIN: float = 0.045
 
     def __init__(self) -> None:
         """Initializes relative avatar ROI ratios, normalized sizes, and template buffers."""
@@ -136,6 +139,21 @@ class ActionBarDetector:
         best_slot, best_score = sorted_scores[0][0], sorted_scores[0][1]
         shiki_name = self.slot_to_shiki.get(best_slot, UNKNOWN_SHIKIGAMI)
 
-        if best_score >= self.CONF_THRESHOLD:
-            return best_slot, shiki_name, best_score
-        return None, shiki_name, best_score
+        if best_score < self.CONF_THRESHOLD:
+            return None, UNKNOWN_SHIKIGAMI, best_score
+
+        if best_score < self.LOW_CONF_MARGIN_CEILING and len(sorted_scores) >= 2:
+            distinct_runner_up: float | None = None
+            for slot_k, sc in sorted_scores[1:]:
+                cand_name = self.slot_to_shiki.get(slot_k, UNKNOWN_SHIKIGAMI)
+                if (
+                    shiki_name == UNKNOWN_SHIKIGAMI
+                    or cand_name == UNKNOWN_SHIKIGAMI
+                    or cand_name != shiki_name
+                ):
+                    distinct_runner_up = sc
+                    break
+            if distinct_runner_up is not None and (best_score - distinct_runner_up) < self.LOW_CONF_MIN_MARGIN:
+                return None, UNKNOWN_SHIKIGAMI, best_score
+
+        return best_slot, shiki_name, best_score

@@ -53,7 +53,7 @@ class DemoSandboxController:
 
     SCENARIO_TITLES: tuple[str, ...] = (
         "1 · XMind Counter-Chain & Shuffled Enemy Set",
-        "2 · Stolen Core Card → Dead-Branch Viability Pivot",
+        "2 · Banned Core Card → Dead-Branch Viability Pivot",
         "3 · Mirror / Copycat Playbook Detection",
         "4 · 5v5 Combat Targeting & Orb-Shortage Fallback",
     )
@@ -265,14 +265,14 @@ class DemoSandboxController:
                 "Step 1 — Enemy locks Ban [封]; primary branch [離→神→葛→連→骷] recommends [離].",
             ),
             (
-                "封",
-                ["葛", "神"],
+                "封+神",
+                ["石", "SP熊"],
                 ["離"],
-                "Step 2 — Enemy STEALS [葛]! Viability penalty (0.18^1) decays dead branch → pivots to [百羽].",
+                "Step 2 — Core card [神] is BANNED! Viability penalty (0.12^1) decays dead branch → pivots to [百羽].",
             ),
             (
-                "封",
-                ["葛", "神", "石"],
+                "封+神",
+                ["石", "SP熊", "連"],
                 ["離", "百羽", "酒吞"],
                 "Step 3 — Clean pivot onto [離→百羽→酒吞→追月→連] branch; recommends [追月] next.",
             ),
@@ -287,7 +287,7 @@ class DemoSandboxController:
         )
         advice = (
             "🧠 [XMind Dead-Branch Viability Decay]\n"
-            f"• Formula: γ_viability = (0.12^n_ban) × (0.18^n_stolen)\n"
+            f"• Formula: γ_viability = 0.12^n_ban (Mirror picks stay legal)\n"
             f"• Status: {headline}\n"
             f"• Active Top Recommendation: [{recs[0]}]"
         )
@@ -295,7 +295,7 @@ class DemoSandboxController:
             f"Playbook: {self.primary_sys_name} | Ban: Ban{opp_ban} (My Ban: {my_ban})",
             f"Ally Picks:  {my_draft}",
             f"Enemy Picks: {opp_draft}",
-            "Broken Branch [離,神,葛,連,骷]: Penalized by 0.18x after [葛] stolen",
+            "Broken Branch [離,神,葛,連,骷]: Penalized by 0.12x after [神] banned",
             f"Surviving Pivot Recommendation: {recs}",
             f"Opponent Remaining Predictions: {preds}",
             f"Engine Match Tag: {match_type}",
@@ -526,10 +526,12 @@ class DemoSandboxWindow:
         compiled_dbs: dict[str, dict[str, Any]],
         repository: ShikigamiRepository,
         demo_mode: bool = False,
+        on_close_callback: Callable[[], None] | None = None,
     ) -> None:
         self.root: tk.Tk = root
         self.ui_app: OnmyojiHelperUI = ui_app
         self.demo_mode: bool = demo_mode
+        self._on_close_callback: Callable[[], None] | None = on_close_callback
         self.controller: DemoSandboxController = DemoSandboxController(compiled_dbs, repository)
         self.auto_playing: bool = False
         self._after_id: str | None = None
@@ -861,3 +863,8 @@ class DemoSandboxWindow:
             self.ai_panel.destroy()
         if self.winfo_exists():
             self.window.destroy()
+        if callable(self._on_close_callback):
+            try:
+                self._on_close_callback()
+            except Exception as exc:
+                logger.debug(f"[DemoSandbox] Close callback skipped: {exc}")

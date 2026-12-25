@@ -3,8 +3,9 @@
 Models draft playbooks as Ban-partitioned counter-pick trees:
 1. Ally lineups (`my[0..4]`) act as ordered 5-step sequential counter-chains.
 2. Opponent lineups (`set(opp)`) act as order-independent opening formation sets.
-3. Enforces a global strict availability mask (`opp_ban | my_ban | my_picks | opp_picks`).
-4. Penalizes broken branches whose remaining core cards were banned or stolen.
+3. Enforces per-side availability masks (`my: banned | my_picks`, `opp: banned | opp_picks`)
+   since Onmyoji allows both sides to pick the same shikigami in mirror matches.
+4. Penalizes broken branches whose remaining core cards were banned.
 5. Detects mirror/copycat matches where the opponent drafts our own `my` backbone.
 """
 
@@ -25,7 +26,7 @@ class DraftScoringConfig:
     cross_ban_mult: float = 0.55
 
     penalty_my_banned_per_card: float = 0.12
-    penalty_my_stolen_per_card: float = 0.18
+    penalty_my_stolen_per_card: float = 1.0
     penalty_immediate_next_dead: float = 0.35
     penalty_opp_contains_banned: float = 0.55
 
@@ -35,7 +36,7 @@ class DraftScoringConfig:
     pred_mirror_opp_ban_mult: float = 1.05
     pred_mirror_other_ban_mult: float = 0.90
     pred_dead_banned_penalty: float = 0.20
-    pred_dead_taken_penalty: float = 0.45
+    pred_dead_taken_penalty: float = 1.0
 
     agg_top_tier_ratio: float = 0.50
 
@@ -243,7 +244,9 @@ def get_recommendation(
     opp_ban_card = opp_ban_parts[0] if opp_ban_parts else ""
     my_ban_card = _normalize_ban_name(my_ban)
     banned_cards: set[str] = {c for c in (*opp_ban_parts, my_ban_card) if c}
-    locked_unavailable: set[str] = banned_cards | my_picks_set | opp_picks_set
+    # Onmyoji allows duplicate picks across camps (mirror matches): isolate per-side masks
+    my_unavailable: set[str] = banned_cards | my_picks_set
+    opp_unavailable: set[str] = banned_cards | opp_picks_set
 
     opp_ban_key = f"Ban{opp_ban_card}" if opp_ban_card else ""
     my_ban_key = f"Ban{my_ban_card}" if my_ban_card else ""
@@ -258,7 +261,7 @@ def get_recommendation(
             active_ban_key=active_ban_key,
             is_fallback=is_fallback,
             banned_cards=banned_cards,
-            locked_unavailable=locked_unavailable,
+            locked_unavailable=banned_cards,
             cfg=config,
         )
 
@@ -280,7 +283,7 @@ def get_recommendation(
                 continue
 
             remaining_my = [c for c in my_rec if c not in my_picks_set]
-            available_remaining_my = [c for c in remaining_my if c not in locked_unavailable]
+            available_remaining_my = [c for c in remaining_my if c not in my_unavailable]
             if not available_remaining_my:
                 continue
 
@@ -300,14 +303,11 @@ def get_recommendation(
                 intended_next = remaining_my[0]
 
             dead_banned = sum(1 for c in remaining_my if c in banned_cards)
-            dead_stolen = sum(1 for c in remaining_my if c in opp_picks_set)
-            immediate_dead = intended_next in locked_unavailable
+            immediate_dead = intended_next in my_unavailable
 
             viability_mult = 1.0
             if dead_banned > 0:
                 viability_mult *= config.penalty_my_banned_per_card ** dead_banned
-            if dead_stolen > 0:
-                viability_mult *= config.penalty_my_stolen_per_card ** dead_stolen
             if immediate_dead:
                 viability_mult *= config.penalty_immediate_next_dead
             if any(c in banned_cards for c in opp_rec):
@@ -315,7 +315,7 @@ def get_recommendation(
 
             branch_weight = raw_score * ban_mult * viability_mult
             target_card = intended_next if not immediate_dead else available_remaining_my[0]
-            is_viable = dead_banned == 0 and dead_stolen == 0 and not immediate_dead
+            is_viable = dead_banned == 0 and not immediate_dead
 
             rec_branch_candidates.append((branch_weight, target_card, is_primary_ban, is_viable))
             if branch_weight > best_rec_weight:
@@ -335,7 +335,7 @@ def get_recommendation(
         if has_primary_ban and not best_winner_is_primary:
             used_cross_ban_fallback = True
 
-    final_my_recs = _rank_candidates(my_rec_scores, locked_unavailable, config.max_recommendations)
+    final_my_recs = _rank_candidates(my_rec_scores, my_unavailable, config.max_recommendations)
     if not final_my_recs:
         final_my_recs = ["暫無數據匹配"]
 
@@ -366,14 +366,11 @@ def get_recommendation(
                     opp_score_a, hits_a = _score_opp_unordered(opp_rec, opp_picks_set)
                     if hits_a > 0 or not opp_picks_set:
                         rem_opp = [c for c in opp_rec if c not in opp_picks_set]
-                        avail_opp = [c for c in rem_opp if c not in locked_unavailable]
+                        avail_opp = [c for c in rem_opp if c not in opp_unavailable]
                         if avail_opp:
                             my_ctx_hits = len(my_picks_set & set(my_rec))
                             dead_b = sum(1 for c in rem_opp if c in banned_cards)
-                            dead_t = sum(1 for c in rem_opp if c in my_picks_set)
-                            viab_a = (config.pred_dead_banned_penalty ** dead_b) * (
-                                config.pred_dead_taken_penalty ** dead_t
-                            )
+                            viab_a = config.pred_dead_banned_penalty ** dead_b
                             base_a = (opp_score_a if opp_picks_set else 60.0) + (my_ctx_hits * 25.0)
                             w_a = base_a * normal_ban_mult * viab_a
                             card_weights_a = [(c, 1.0) for c in avail_opp]
@@ -386,17 +383,14 @@ def get_recommendation(
                     mirror_hits = len(opp_picks_set & my_backbone_set)
                     if mirror_hits > 0:
                         rem_mirror = [c for c in my_rec if c not in opp_picks_set]
-                        avail_mirror = [c for c in rem_mirror if c not in locked_unavailable]
+                        avail_mirror = [c for c in rem_mirror if c not in opp_unavailable]
                         if avail_mirror:
                             m_precision = mirror_hits / float(len(opp_picks_set))
                             m_recall = mirror_hits / float(len(my_backbone_set))
                             opener_hits = sum(1 for c in my_rec[:2] if c in opp_picks_set)
                             opener_bonus = opener_hits * 35.0
                             dead_b = sum(1 for c in rem_mirror if c in banned_cards)
-                            dead_t = sum(1 for c in rem_mirror if c in my_picks_set)
-                            viab_b = (config.pred_dead_banned_penalty ** dead_b) * (
-                                config.pred_dead_taken_penalty ** dead_t
-                            )
+                            viab_b = config.pred_dead_banned_penalty ** dead_b
                             base_b = (
                                 (mirror_hits * 145.0)
                                 + (m_precision * 115.0)
@@ -432,7 +426,7 @@ def get_recommendation(
                 for card, rel_w in card_weights:
                     opp_pred_scores[card] += sharpened * rel_w
 
-    final_opp_preds = _rank_candidates(opp_pred_scores, locked_unavailable, config.max_predictions)
+    final_opp_preds = _rank_candidates(opp_pred_scores, opp_unavailable, config.max_predictions)
 
     tags: list[str] = []
     if is_fallback:

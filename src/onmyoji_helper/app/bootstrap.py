@@ -75,6 +75,7 @@ def _draft_ocr_worker(
     tactical_mgr: "AITacticalManager",
     ui_queue: "queue.Queue[tuple[str | None, list[str], list[str], list[str], list[str], str]]",
     logger: Any,
+    sandbox_active_event: threading.Event | None = None,
 ) -> None:
     """Background worker orchestrating GDI capture, `DraftOcrScanner`, and `DraftStateMachine`."""
     from onmyoji_helper.infra.capture_engine import CaptureEngine
@@ -103,6 +104,16 @@ def _draft_ocr_worker(
     logged_first_ocr = False
 
     while True:
+        if sandbox_active_event is not None and sandbox_active_event.is_set():
+            time.sleep(0.4)
+            continue
+
+        if tactical_mgr.consume_match_ended():
+            fsm.reset(DraftPhase.SLEEP)
+            scanner.reset_motion_cache()
+            last_synced_draft = ((), ())
+            push_ui(None, [], [], [], [], "對局已結束，等待下一場開局...")
+
         ui_system_choice = ui_app.get_selected_system()
         current_system = compiled_dbs.get(ui_system_choice)
         if not current_system:
@@ -167,6 +178,7 @@ def _draft_ocr_worker(
                 is_active_state=fsm.is_active_phase,
                 has_locked_opp_ban=(fsm.remembered_opp_ban is not None),
                 in_battle_five_picks=fsm.has_triggered_five_picks,
+                ally_picks_complete=(len(fsm.my_draft) >= 5),
             )
 
             if ocr_opp and not logged_first_ocr:
@@ -269,14 +281,15 @@ def _draft_ocr_worker(
         except Exception as loop_err:
             logger.warning(f"⚠️ [OCR Worker] 迴圈迭代發生異常 (已自動保護恢復): {loop_err}", exc_info=True)
 
-        time.sleep(
-            fsm.get_recommended_poll_interval(
-                sleep_sec=INTERVAL_SLEEP_MODE,
-                ban_wait_sec=INTERVAL_BAN_WAIT,
-                active_sec=INTERVAL_ACTIVE_MODE,
-                in_battle_sec=INTERVAL_IN_BATTLE_MODE,
-            )
+        next_sleep = fsm.get_recommended_poll_interval(
+            sleep_sec=INTERVAL_SLEEP_MODE,
+            ban_wait_sec=INTERVAL_BAN_WAIT,
+            active_sec=INTERVAL_ACTIVE_MODE,
+            in_battle_sec=INTERVAL_IN_BATTLE_MODE,
         )
+        if scanner.has_pending_verifications:
+            next_sleep = min(next_sleep, 0.6)
+        time.sleep(next_sleep)
 
 
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -407,17 +420,30 @@ def run_application(argv: list[str] | None = None) -> None:
 
     root = tk.Tk()
     sandbox_holder: list[DemoSandboxWindow] = []
+    sandbox_active_event = threading.Event()
+    ui_queue_holder: list[
+        queue.Queue[tuple[str | None, list[str], list[str], list[str], list[str], str]]
+    ] = []
 
     def open_or_focus_sandbox() -> None:
         if sandbox_holder and sandbox_holder[0].winfo_exists():
             sandbox_holder[0].window.lift()
             return
+        sandbox_active_event.set()
+        if ui_queue_holder:
+            q_ref = ui_queue_holder[0]
+            while not q_ref.empty():
+                try:
+                    q_ref.get_nowait()
+                except queue.Empty:
+                    break
         win = DemoSandboxWindow(
             root=root,
             ui_app=app,
             compiled_dbs=compiled_dbs,
             repository=repository,
             demo_mode=demo_mode,
+            on_close_callback=sandbox_active_event.clear,
         )
         sandbox_holder.clear()
         sandbox_holder.append(win)
@@ -452,6 +478,7 @@ def run_application(argv: list[str] | None = None) -> None:
     ui_queue: queue.Queue[tuple[str | None, list[str], list[str], list[str], list[str], str]] = (
         queue.Queue()
     )
+    ui_queue_holder.append(ui_queue)
 
     app = OnmyojiHelperUI(
         root,
@@ -476,7 +503,16 @@ def run_application(argv: list[str] | None = None) -> None:
 
     worker_thread = threading.Thread(
         target=_draft_ocr_worker,
-        args=(app, compiled_dbs, repository, mode_controller, tactical_mgr, ui_queue, logger),
+        args=(
+            app,
+            compiled_dbs,
+            repository,
+            mode_controller,
+            tactical_mgr,
+            ui_queue,
+            logger,
+            sandbox_active_event,
+        ),
         name="ocr_worker",
         daemon=True,
     )

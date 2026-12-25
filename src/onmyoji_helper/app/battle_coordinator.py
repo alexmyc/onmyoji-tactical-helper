@@ -106,8 +106,14 @@ class AITacticalManager:
 
         self._decision_ready_ts: float = 0.0
         self._turn_settle_delay: float = 1.2
-        self._llm_override_slot: str | None = None
-        self._llm_override_skill: str | None = None
+        self._match_ended_event: threading.Event = threading.Event()
+
+    def consume_match_ended(self) -> bool:
+        """Returns True once when a battle session ended naturally via 8s no-detection timeout."""
+        if self._match_ended_event.is_set():
+            self._match_ended_event.clear()
+            return True
+        return False
 
     def set_repository(self, repository: ShikigamiRepository) -> None:
         """Injects the shared `ShikigamiRepository` initialized at startup."""
@@ -193,7 +199,7 @@ class AITacticalManager:
                                 self.mode_controller.update_status_text(uipi_warn)
                         else:
                             self.auto_executor.is_game_window_foreground(
-                                game_hwnd, allow_reclaim_from_self=True
+                                game_hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
                             )
                 except Exception as exc:
                     logger.debug(f"[BattleCoordinator] Initial Red Mode window check skipped: {exc}")
@@ -239,7 +245,6 @@ class AITacticalManager:
 
     def close_ui_sync(self, unload_models: bool = True) -> None:
         """Synchronously halts active battle threads, resets tracker baselines, and releases models."""
-        unload_epoch = self.models.get_epoch()
         self.auto_battle_enabled = False
         self.auto_executor.stop_immediately()
         self.wake_loop()
@@ -260,9 +265,11 @@ class AITacticalManager:
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
 
-        if unload_models:
-            self._release_match_models(expected_epoch=unload_epoch)
-        else:
+        if unload_models and not self.is_active_session:
+            self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
+            unload_epoch = self.models.get_epoch()
+            self.models.unload_all(expected_epoch=unload_epoch)
+        elif not unload_models:
             self.models.purge_cuda_cache()
 
     def close_ui(self) -> None:
@@ -468,8 +475,8 @@ class AITacticalManager:
 
     def reset_to_blank(self, root_window: tk.Tk | None) -> None:
         """Resets battle session state, closes HUD/advice panels, and releases LLM/YOLO RAM on match end."""
-        unload_epoch = self.models.get_epoch()
         self.stop_requested = True
+        self.is_active_session = False
         self.battle_has_started = False
         self.no_box_start_time = 0.0
         self._reset_entry_gate_state()
@@ -483,23 +490,24 @@ class AITacticalManager:
             self.my_slot_map.clear()
             self.last_turn_key = None
             self._decision_ready_ts = 0.0
-            self._llm_override_slot = None
-            self._llm_override_skill = None
 
         with self.models.yolo_lock:
             self.action_bar_detector.reset()
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
 
-        self.is_active_session = False
         if self.mode_controller and hasattr(self.mode_controller, "clear_draft_data"):
             self.mode_controller.clear_draft_data()
         self.presenter.destroy_all(root_window or self.root_window)
-        self._release_match_models(expected_epoch=unload_epoch)
+        self._match_ended_event.set()
+        if not self.is_active_session:
+            self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
+            unload_epoch = self.models.get_epoch()
+            self.models.unload_all(expected_epoch=unload_epoch)
 
     def reset_for_next_match(self) -> None:
         """Hides floating windows, clears templates/baselines, and releases LLM/YOLO RAM for a fresh match."""
-        unload_epoch = self.models.get_epoch()
+        self._match_ended_event.clear()
         with self.session_lock, self._state_lock:
             self.stop_requested = True
             self.is_active_session = False
@@ -511,8 +519,6 @@ class AITacticalManager:
             self.my_slot_map.clear()
             self.last_turn_key = None
             self._decision_ready_ts = 0.0
-            self._llm_override_slot = None
-            self._llm_override_skill = None
             self.user_closed = False
         self.auto_executor.stop_immediately()
         self.presenter.destroy_all(self.root_window)
@@ -527,10 +533,13 @@ class AITacticalManager:
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
 
-        self._release_match_models(expected_epoch=unload_epoch)
+        if not self.is_active_session:
+            self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
+            unload_epoch = self.models.get_epoch()
+            self.models.unload_all(expected_epoch=unload_epoch)
 
     def _async_llm_reasoning(self, payload: dict[str, Any], turn_key: tuple[bool, str | None]) -> None:
-        """Runs Gemma-4 / rule reasoning asynchronously and updates chosen skill + target slot."""
+        """Runs Gemma-4 / rule reasoning asynchronously for UI tactical guidance only."""
         try:
             if self._is_cancelled():
                 return
@@ -541,8 +550,6 @@ class AITacticalManager:
             advice_msg = str(advice_dict.get("advice", ""))
             mode_desc = str(advice_dict.get("mode", ""))
             mode_tag = f" [{mode_desc}]" if mode_desc else ""
-            llm_slot = advice_dict.get("target_slot")
-            llm_skill = advice_dict.get("chosen_skill")
 
             with self._state_lock:
                 slot_map_snapshot = dict(self.my_slot_map)
@@ -554,7 +561,7 @@ class AITacticalManager:
                     if target_str in advice_msg and replacement_str not in advice_msg:
                         advice_msg = advice_msg.replace(target_str, replacement_str)
 
-            display_slot = llm_slot or payload.get("recommended_target_slot")
+            display_slot = payload.get("recommended_target_slot")
             target_name = str(payload.get("recommended_target_name", "目標單位"))
 
             if display_slot and target_name and "全體" not in target_name:
@@ -565,10 +572,6 @@ class AITacticalManager:
             with self._state_lock:
                 if not self._is_cancelled() and self.last_turn_key == turn_key:
                     self.latest_advice_text = final_text
-                    if isinstance(llm_slot, str) and llm_slot.startswith("Slot "):
-                        self._llm_override_slot = llm_slot
-                    if isinstance(llm_skill, str) and llm_skill.upper() in ("S1", "S2", "S3", "S4"):
-                        self._llm_override_skill = llm_skill.upper()
                     if turn_key[0] and self._decision_ready_ts == 0.0:
                         self._decision_ready_ts = time.time()
             self.wake_loop()
@@ -611,13 +614,17 @@ class AITacticalManager:
         current_time: float,
     ) -> None:
         """Fallback avatar template capture right after 5-pick lock while still on the draft screen."""
-        if (
+        if not (
             from_five_picks_lock
+            and len(cur_my_draft) == 5
             and not self.battle_has_started
-            and not self.action_bar_detector.has_locked_templates
             and (current_time - self.session_start_time) <= 2.2
             and not is_my_turn
         ):
+            return
+        with self.models.yolo_lock:
+            if self.action_bar_detector.has_locked_templates:
+                return
             if self.action_bar_detector.capture_prep_templates(
                 screen_color, our_picks=cur_my_draft, lock_on_success=True
             ):
@@ -684,7 +691,9 @@ class AITacticalManager:
             if self.auto_battle_enabled:
                 self.auto_executor.reset_for_match()
                 self.auto_executor.start_kill_switch_monitor(on_emergency_stop=self._handle_emergency_stop)
-                self.auto_executor.is_game_window_foreground(hwnd, allow_reclaim_from_self=True)
+                self.auto_executor.is_game_window_foreground(
+                    hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
+                )
             return "ready"
 
         if is_my_turn and not self.has_calibrated_on_my_turn:
@@ -702,41 +711,6 @@ class AITacticalManager:
 
         return "ready"
 
-    @staticmethod
-    def _apply_llm_skill_override(
-        payload: dict[str, Any],
-        skill_states: dict[str, bool],
-        locked_llm_skill: str | None,
-        active_slot: str | None,
-        rec_slot: str | None,
-        target_is_enemy: bool,
-        chosen_skill: str,
-        skill_scope: str,
-    ) -> tuple[str, str, str | None, bool]:
-        """Applies a validated LLM skill override and aligns target scope & camp polarity."""
-        if not (locked_llm_skill and bool(skill_states.get(locked_llm_skill.lower(), False))):
-            return chosen_skill, skill_scope, rec_slot, target_is_enemy
-
-        chosen_skill = locked_llm_skill
-        shiki_skills = payload.get("active_shikigami_skills") or {}
-        sk_info = shiki_skills.get(chosen_skill, {}) or shiki_skills.get(chosen_skill.lower(), {})
-        override_scope = str(sk_info.get("scope", "")).strip()
-        if override_scope:
-            skill_scope = override_scope
-            if "全體" in skill_scope or "群" in skill_scope:
-                is_ally_aoe = any(
-                    kw in skill_scope for kw in ("我方", "友方", "群輔", "治療", "拉條", "回火")
-                )
-                target_is_enemy = ("敵方" in skill_scope) or (not is_ally_aoe)
-            elif skill_scope == "自己":
-                target_is_enemy = False
-                rec_slot = active_slot
-            elif "我方" in skill_scope:
-                target_is_enemy = False
-            else:
-                target_is_enemy = True
-        return chosen_skill, skill_scope, rec_slot, target_is_enemy
-
     def _sync_turn_and_resolve_action(
         self,
         screen_color: np.ndarray,
@@ -747,12 +721,17 @@ class AITacticalManager:
         skill_states: dict[str, bool],
         current_time: float,
     ) -> _TurnActionPlan:
-        """Identifies the acting unit, synchronizes turn-edge state, and resolves skill/target action."""
+        """Identifies the acting unit, synchronizes turn-edge state, and resolves deterministic skill/target."""
         active_slot: str | None = None
         active_shiki: str = UNKNOWN_SHIKIGAMI
         match_score: float = 0.0
+        tpl_count: int = 0
         if is_my_turn:
-            res_slot, matched_name, match_score = self.action_bar_detector.identify_active_turn(screen_color)
+            with self.models.yolo_lock:
+                res_slot, matched_name, match_score = self.action_bar_detector.identify_active_turn(
+                    screen_color
+                )
+                tpl_count = len(self.action_bar_detector.prep_templates)
             if res_slot:
                 active_slot = res_slot
                 with self._state_lock:
@@ -766,8 +745,6 @@ class AITacticalManager:
                 self.last_turn_key = current_turn_key
                 self.latest_advice_text = ""
                 self.last_llm_time = 0.0
-                self._llm_override_slot = None
-                self._llm_override_skill = None
                 if is_my_turn:
                     if active_slot:
                         logger.info(
@@ -777,16 +754,14 @@ class AITacticalManager:
                     else:
                         logger.info(
                             f"⚠️ [ActionBar] 行動條頭像未匹配高信心式神 (最高相似度={match_score:.3f}, "
-                            f"已存模板={len(self.action_bar_detector.prep_templates)}/5)"
+                            f"已存模板={tpl_count}/5)"
                         )
                     self._turn_settle_delay = random.uniform(*self.POST_DECISION_BUFFER_RANGE)
-                    self._decision_ready_ts = 0.0 if self.models.has_active_gpu_llm() else current_time
+                    # Deterministic TargetSelector decides immediately; no LLM wait stall
+                    self._decision_ready_ts = current_time
                 else:
                     self._decision_ready_ts = 0.0
                     self.latest_auto_action_text = ""
-
-            locked_llm_slot = self._llm_override_slot
-            locked_llm_skill = self._llm_override_skill
 
         # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
         if turn_key_changed and is_my_turn:
@@ -799,7 +774,7 @@ class AITacticalManager:
             opp_status,
             is_my_turn=is_my_turn,
             skill_states=skill_states,
-            locked_target_slot=locked_llm_slot,
+            locked_target_slot=None,
             active_slot=active_slot,
             active_shiki_name=active_shiki,
         )
@@ -809,18 +784,6 @@ class AITacticalManager:
         target_is_enemy = bool(payload.get("target_is_enemy", True))
         chosen_skill = str(payload.get("chosen_skill", "S1"))
         skill_scope = str(payload.get("skill_scope", "敵方單體"))
-
-        if is_my_turn:
-            chosen_skill, skill_scope, rec_slot, target_is_enemy = self._apply_llm_skill_override(
-                payload=payload,
-                skill_states=skill_states,
-                locked_llm_skill=locked_llm_skill,
-                active_slot=active_slot,
-                rec_slot=rec_slot,
-                target_is_enemy=target_is_enemy,
-                chosen_skill=chosen_skill,
-                skill_scope=skill_scope,
-            )
 
         return _TurnActionPlan(
             payload=payload,
@@ -915,6 +878,12 @@ class AITacticalManager:
                 logger.warning(f"🛑 [AutoExecutor] {reason_msg}")
                 self._handle_emergency_stop(reason_msg)
             else:
+                repo_ref = self.repository
+                priority_fn: Any = (
+                    (lambda name, r=repo_ref: int(r.get_tag_info(name).get("priority", 99)))
+                    if repo_ref is not None
+                    else None
+                )
                 try:
                     _, action_msg = self.auto_executor.execute_turn_action(
                         hwnd=hwnd,
@@ -928,11 +897,13 @@ class AITacticalManager:
                         target_is_enemy=plan.target_is_enemy,
                         available_skills=plan.skill_states,
                         skill_mapping=skill_mapping_snapshot,
-                        physical_slots=self.turn_detector.PHYSICAL_SLOTS,
+                        physical_slots=self.turn_detector.get_effective_physical_slots(screen_w, screen_h),
                         my_status=my_status,
                         opp_status=opp_status,
                         crop=frame_crop,
                         skip_initial_reaction_sleep=True,
+                        skills_detail=plan.payload.get("active_shikigami_skills"),
+                        priority_fn=priority_fn,
                     )
                     if action_msg:
                         with self._state_lock:
@@ -972,8 +943,6 @@ class AITacticalManager:
             self.my_slot_map = {f"Slot {i + 1}": name for i, name in enumerate(my_draft)}
             self.last_turn_key = None
             self._decision_ready_ts = 0.0
-            self._llm_override_slot = None
-            self._llm_override_skill = None
 
         try:
             self.model_ready_event.clear()
@@ -984,6 +953,8 @@ class AITacticalManager:
             if self.context_builder is None:
                 self.context_builder = BattleContextBuilder(repo=self.repository)
 
+            # Reset opening timers after cold model load so load time never eats fade/provisional delays
+            self.session_start_time = time.time()
             self.model_ready_event.set()
             windows_ensured = False
             logged_battle_entry = False
@@ -996,6 +967,7 @@ class AITacticalManager:
                     continue
 
                 if ctypes.windll.user32.IsIconic(hwnd):
+                    self.presenter.hide_overlay(root_window)
                     self._wake_event.wait(timeout=0.8)
                     self._wake_event.clear()
                     continue
@@ -1074,11 +1046,7 @@ class AITacticalManager:
                 total_alive = my_alive_count + opp_alive_count
                 current_time = time.time()
 
-                need_ai_win = self.presenter.ai_ui is None or not self.presenter.ai_ui.winfo_exists()
-                need_ov_win = self.show_overlay and (
-                    self.presenter.overlay_ui is None or not self.presenter.overlay_ui.winfo_exists()
-                )
-                if not windows_ensured or need_ai_win or need_ov_win:
+                if not windows_ensured or self.presenter.needs_windows(self.show_overlay):
                     self.presenter.ensure_windows(
                         root_window=root_window,
                         show_overlay=self.show_overlay,
@@ -1089,10 +1057,12 @@ class AITacticalManager:
 
                 if not logged_battle_entry:
                     logged_battle_entry = True
+                    with self.models.yolo_lock:
+                        tpl_cnt = len(self.action_bar_detector.prep_templates)
                     logger.info(
                         f"⚔️ [BattleLoop] 已進入實戰追蹤 | hwnd={hwnd} | 畫面={screen_w}x{screen_h} "
                         f"| 我方存活={my_alive_count} 敵方存活={opp_alive_count} "
-                        f"| 頭像模板={len(self.action_bar_detector.prep_templates)}/5 "
+                        f"| 頭像模板={tpl_cnt}/5 "
                         f"| overlay={self.show_overlay} auto_red={self.auto_battle_enabled}"
                     )
 
@@ -1181,8 +1151,6 @@ class AITacticalManager:
                 self.my_slot_map.clear()
                 self.last_turn_key = None
                 self._decision_ready_ts = 0.0
-                self._llm_override_slot = None
-                self._llm_override_skill = None
 
             if self.auto_battle_enabled:
                 self.auto_executor.reset_for_match()
@@ -1203,6 +1171,7 @@ class AITacticalManager:
                 self.parser.reset_baseline()
                 self.turn_detector.reset_cache()
 
+            self._match_ended_event.clear()
             self.is_active_session = True
             self.stop_requested = False
             self.session_start_time = current_time

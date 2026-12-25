@@ -45,7 +45,7 @@ EXTRA_BAN_KEYWORDS: tuple[str, ...] = ("加禁", "額外禁", "额外禁")
 # Explicit multi-char Ban headers only (never bare '禁', which appears in combat debuffs like '禁療')
 BAN_RESET_KEYWORDS: tuple[str, ...] = ("禁選", "禁选", "禁用", "對方禁", "对方禁", "我方禁")
 QUEUE_KEYWORDS: tuple[str, ...] = ("配對中", "配对中", "匹配成功")
-LOBBY_KEYWORDS: tuple[str, ...] = ("名士", "陰陽師")
+LOBBY_KEYWORDS: tuple[str, ...] = ("名士", "陰陽師", "阴阳师")
 SETTLE_KEYWORDS: tuple[str, ...] = ("勝利", "失敗", "胜利", "失败")
 
 
@@ -298,6 +298,28 @@ class DraftStateMachine:
             return "appended"
         return ""
 
+    @staticmethod
+    def _sort_ally_ocr_right_to_left(ocr_my: Sequence[Any]) -> list[Any]:
+        """Orders ally draft OCR items right-to-left (`Slot 1` -> `Slot 5`) when geometry varies."""
+        items = list(ocr_my)
+        if len(items) < 2:
+            return items
+        cxs: list[float] = []
+        valid_coords = True
+        for item in items:
+            try:
+                poly = item[0]
+                xs = [float(pt[0]) for pt in poly]
+                cxs.append((min(xs) + max(xs)) * 0.5)
+            except (TypeError, ValueError, IndexError):
+                valid_coords = False
+                break
+        if not valid_coords or len({int(cx // 20) for cx in cxs}) <= 1:
+            return items
+        indexed = list(zip(items, cxs, strict=True))
+        indexed.sort(key=lambda pair: -int(pair[1] // 20))
+        return [item for item, _ in indexed]
+
     def step(
         self,
         ocr_opp: Sequence[Any],
@@ -315,8 +337,9 @@ class DraftStateMachine:
 
         matcher = self._get_matcher(sorted_full_to_short, multi_char_shorts=multi_char_shorts)
 
+        ordered_ocr_my = self._sort_ally_ocr_right_to_left(ocr_my)
         opp_texts = [str(res[1]) for res in ocr_opp] if ocr_opp else []
-        my_texts = [str(res[1]) for res in ocr_my] if ocr_my else []
+        my_texts = [str(res[1]) for res in ordered_ocr_my] if ordered_ocr_my else []
         full_text_opp = "".join(opp_texts)
         full_text_my = "".join(my_texts)
 
@@ -408,28 +431,23 @@ class DraftStateMachine:
                         self.logged_ban_enter = True
                         logger.info(f"⏳ 已進入禁選階段，等待對手鎖定 Ban 位 (OCR='{full_text_opp[:40]}')")
 
-            # Idle / stale partial-draft sleep protection
-            if self.is_active_phase:
-                if not self.remembered_opp_ban and not self.opp_draft and not self.my_draft:
-                    if (now_ts - self.last_wakeup_time) > self.IDLE_SLEEP_TIMEOUT:
-                        self.phase = DraftPhase.SLEEP
-                        self.in_ban_waiting = False
-                        self.logged_ban_enter = False
-                elif 0 < len(self.opp_draft) < 5:
-                    if (now_ts - self.last_draft_change_time) > self.PARTIAL_DRAFT_TIMEOUT:
-                        self.phase = DraftPhase.SLEEP
-
             if "不能上" in full_text_opp:
                 return self._make_snapshot(False, should_reset_battle), True
 
-            # Match all opponent OCR spans via collision-safe multi-stage `ShikigamiDraftMatcher`
+            # Match all opponent and ally OCR spans cleanly before evaluating mid-draft Ban reset
             matched_opp_hits = self._collect_hits(opp_texts, matcher)
+            matched_my_hits = self._collect_hits(my_texts, matcher)
 
-            # Count how many already-drafted opponent picks remain visible on the draft board
+            # Count how many already-drafted picks remain visible on the draft board
             visible_existing_picks = 0
             if self.opp_draft:
                 seen_existing = {h.short_name for h in matched_opp_hits if h.short_name in self.opp_draft}
                 visible_existing_picks = len(seen_existing)
+            visible_existing_my = 0
+            if self.my_draft:
+                seen_existing_my = {h.short_name for h in matched_my_hits if h.short_name in self.my_draft}
+                visible_existing_my = len(seen_existing_my)
+            has_visible_board_picks = (visible_existing_picks >= 1) or (visible_existing_my >= 1)
 
             in_post_pick_ban_phase = bool(
                 (self.has_triggered_five_picks or len(self.opp_draft) >= 5)
@@ -444,13 +462,41 @@ class DraftStateMachine:
                 )
             )
 
-            # New Ban phase starting right after an earlier match (NEVER reset during Post-Pick '加禁'!)
-            if (
+            # Guard Picks 1..4 from corner Ban badges ('禁用'/'禁選'): require explicit full-screen Ban cues
+            # or an 8s change gap when board picks are hidden, never resetting while board picks remain visible.
+            has_fullscreen_ban_phrase = any(
+                phrase in full_text_opp
+                for phrase in (
+                    "禁選式神",
+                    "禁选式神",
+                    "對方禁中",
+                    "对方禁中",
+                    "請禁",
+                    "请禁",
+                    "雙方禁",
+                    "双方禁",
+                    "選擇要禁用",
+                    "选择要禁用",
+                )
+            )
+            mid_draft_reset_ok = (
+                self.has_triggered_five_picks
+                or not (self.opp_draft or self.my_draft)
+                or has_fullscreen_ban_phrase
+                or (now_ts - self.last_draft_change_time) >= 8.0
+            )
+            can_reset_to_new_ban = (
                 has_explicit_ban_reset
                 and not has_extra_ban_kw
                 and not in_post_pick_ban_phase
+                and not is_combat_active
+                and not has_visible_board_picks
+                and mid_draft_reset_ok
                 and (self.opp_draft or self.my_draft or self.has_triggered_five_picks)
-            ):
+            )
+
+            # New Ban phase starting right after an earlier match (NEVER reset during Post-Pick '加禁' or Picks 1..4!)
+            if can_reset_to_new_ban:
                 logger.info(
                     f"🔄 [DraftFSM] 偵測到新對局禁選階段，重置上一場陣容 (OCR='{full_text_opp[:36]}')"
                 )
@@ -527,9 +573,14 @@ class DraftStateMachine:
                         locked_ban_this_frame = True
                         break
 
-            # Use explicit multi-char Ban-phase phrases (never bare '禁', which appears on Pick-phase top Ban icons!)
-            is_explicit_ban_screen = locked_ban_this_frame or any(
-                bkw in full_text_opp for bkw in BAN_PHASE_BLOCK_KEYWORDS
+            # Protect Picks 1..4 from top-corner Ban badges blocking pick capture while board picks exist
+            is_explicit_ban_screen = (
+                locked_ban_this_frame
+                or (
+                    not self.opp_draft
+                    and any(bkw in full_text_opp for bkw in BAN_PHASE_BLOCK_KEYWORDS)
+                )
+                or in_post_pick_ban_phase
             )
             if self.remembered_opp_ban and len(self.opp_draft) <= 5 and not is_explicit_ban_screen:
                 for hit in matched_opp_hits:
@@ -549,10 +600,21 @@ class DraftStateMachine:
                             f"[{outcome}:{hit.match_stage}]"
                         )
 
-        # Parse ally picks bounded by revealed opponent pick count
+        # Idle / stale partial-draft sleep protection (runs even on empty/static frames!)
+        if self.is_active_phase:
+            if not self.remembered_opp_ban and not self.opp_draft and not self.my_draft:
+                if (now_ts - self.last_wakeup_time) > self.IDLE_SLEEP_TIMEOUT:
+                    self.phase = DraftPhase.SLEEP
+                    self.in_ban_waiting = False
+                    self.logged_ban_enter = False
+            elif 0 < len(self.opp_draft) < 5:
+                if (now_ts - self.last_draft_change_time) > self.PARTIAL_DRAFT_TIMEOUT:
+                    self.phase = DraftPhase.SLEEP
+
+        # Parse ally picks bounded by revealed opponent pick count (reusing precomputed matched_my_hits if available)
         if self.remembered_opp_ban and len(self.my_draft) <= len(self.opp_draft):
-            matched_my_hits = self._collect_hits(my_texts, matcher)
-            for hit in matched_my_hits:
+            my_hits_to_apply = matched_my_hits if full_text_opp else self._collect_hits(my_texts, matcher)
+            for hit in my_hits_to_apply:
                 outcome = self._try_upgrade_or_append_pick(
                     hit=hit,
                     draft=self.my_draft,

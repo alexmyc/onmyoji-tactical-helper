@@ -220,19 +220,20 @@ class TacticalEngine:
 
     def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
         """Generates concise tactical advice via Gemma-4 chat completion or deterministic rules."""
-        target_slot = payload.get("recommended_target_slot", "Slot 1")
+        target_slot = payload.get("recommended_target_slot")
         target_name = str(payload.get("recommended_target_name", "敵方單位"))
         target_tag = str(payload.get("recommended_target_tag", "單位"))
+        default_skill = str(payload.get("chosen_skill", "S1")).upper()
 
         if self.llm is None or mode != "LLM":
             return self._rule_based_advice(payload, target_slot, target_name, target_tag)
 
         try:
-            default_skill = str(payload.get("chosen_skill", "S1")).upper()
             avail_map = payload.get("available_skills") or {}
             shiki_skills = payload.get("active_shikigami_skills") or {}
+            rec_target = payload.get("recommended_target") or payload.get("enemy_target") or {}
 
-            # Structured context including acting shikigami, S1..S4 skill definitions, availability, and board state
+            # Structured context; skill & target are pre-locked by deterministic TargetSelector
             compact_payload = {
                 "is_my_turn": payload.get("is_my_turn"),
                 "active_shikigami_slot": payload.get("active_shikigami_slot"),
@@ -241,27 +242,24 @@ class TacticalEngine:
                 "active_shikigami_skills": shiki_skills,
                 "chosen_skill": default_skill,
                 "skill_scope": payload.get("skill_scope"),
+                "target_is_enemy": payload.get("target_is_enemy", True),
                 "available_skills": avail_map,
                 "my_player_team": payload.get("my_player_team"),
-                "enemy_target": payload.get("enemy_target"),
+                "recommended_target": rec_target,
                 "opp_alive_units": payload.get("opp_alive_units"),
             }
 
             system_instruction = (
-                "你是《陰陽師》頂級戰術指揮官。你的任務是根據「當前行動式神」(active_shikigami_name)、"
-                "「可用技能」(available_skills) 與「敵我場上陣容」，決定最佳施放技能與目標。\n\n"
+                "你是《陰陽師》頂級戰術指揮官。規則引擎已經確定最佳施放技能 (chosen_skill) "
+                "與推薦目標 (recommended_target)，你絕對不可更改技能或目標，只需專注撰寫精練的繁體中文戰術思路。\n\n"
                 "【最高原則】：\n"
-                "1. 必須嚴格遵照當前行動式神的【連招建議】(active_shikigami_operation) 與【技能範疇】(active_shikigami_skills)。\n"
-                "2. chosen_skill 只能從 available_skills 為 true 且非被動的技能中選擇（S1/S2/S3/S4）。\n"
-                "3. 若技能範疇為「我方單體」，目標必須為我方單位；若為「敵方單體」，目標為敵方單位。絕對不可混淆！\n"
-                "4. 術語白名單：僅限使用 [S1普攻]、[S2技能]、[S3大招]、[S4技能]。絕對禁止出現「奧義」、「必殺技」！\n"
-                "5. 我方回合 (is_my_turn == True)：結構必須為：[當前行動者/技能] + [目標位置與名字] + [精練對策/連招提示]。控制在 35 字以內。\n"
-                "6. 敵方回合 (is_my_turn == False)：簡述敵方核心威脅與對策。\n\n"
+                "1. 必須嚴格貼合當前行動式神的【連招建議】(active_shikigami_operation) 與【已鎖定技能/目標】。\n"
+                "2. 術語白名單：僅限使用 [S1普攻]、[S2技能]、[S3大招]、[S4技能]。絕對禁止出現「奧義」、「必殺技」！\n"
+                "3. 我方回合 (is_my_turn == True)：結構為：[當前行動者/技能] + [目標位置與名字] + [精練對策/連招說明]。控制在 35 字以內。\n"
+                "4. 敵方回合 (is_my_turn == False)：簡述敵方核心威脅與應對策略。\n\n"
                 "【輸出 JSON 格式】：\n"
                 "{\n"
-                f'  "chosen_skill": "{default_skill}",\n'
-                f'  "target_slot": "{target_slot}",\n'
-                '  "advice": "戰術提示 (35字以內)"\n'
+                '  "advice": "戰術理由與操作說明 (35字以內)"\n'
                 "}"
             )
 
@@ -277,22 +275,11 @@ class TacticalEngine:
             )
             raw_text = response["choices"][0]["message"]["content"].strip()
 
-            parsed_slot = target_slot
-            parsed_skill = default_skill
             clean_advice = ""
             start_idx = raw_text.find("{")
             end_idx = raw_text.rfind("}") + 1
             if start_idx != -1 and end_idx > start_idx:
                 res_json = json.loads(raw_text[start_idx:end_idx])
-                candidate_slot = res_json.get("target_slot", target_slot)
-                if candidate_slot in VALID_SLOTS or candidate_slot is None:
-                    parsed_slot = candidate_slot
-                cand_skill = str(res_json.get("chosen_skill", default_skill)).strip().upper()
-                if cand_skill in VALID_SKILLS and bool(avail_map.get(cand_skill.lower(), False)):
-                    sk_meta = shiki_skills.get(cand_skill, {}) or shiki_skills.get(cand_skill.lower(), {})
-                    sk_scope = str(sk_meta.get("scope", ""))
-                    if cand_skill == "S1" or not any(p in sk_scope for p in ("被動", "無")):
-                        parsed_skill = cand_skill
                 clean_advice = str(res_json.get("advice", "")).strip()
 
             junk_keywords = (
@@ -302,7 +289,8 @@ class TacticalEngine:
                 "請輸出",
                 "格式如下",
                 "戰術對策：",
-                "提示",
+                "戰術提示 (35字以內)",
+                "戰術理由與操作說明",
                 "奧義",
                 "必殺技",
                 "指揮「",
@@ -317,8 +305,8 @@ class TacticalEngine:
 
             return {
                 "mode": f"Gemma-4 ({self.device_mode})",
-                "chosen_skill": parsed_skill,
-                "target_slot": parsed_slot,
+                "chosen_skill": default_skill,
+                "target_slot": target_slot,
                 "target_name": target_name,
                 "target_tag": target_tag,
                 "advice": clean_advice,
@@ -338,9 +326,9 @@ class TacticalEngine:
         active_unit_name = payload.get("active_shikigami_name", "")
         skills = payload.get("available_skills", {})
         vote_order = payload.get("recommended_skill_order", ["s3", "s2", "s1"])
-        enemy_target = payload.get("enemy_target", {})
-        threat = enemy_target.get("threat", "")
-        weakness = enemy_target.get("weakness", "")
+        rec_target = payload.get("recommended_target") or payload.get("enemy_target") or {}
+        threat = rec_target.get("threat", "")
+        weakness = rec_target.get("weakness", "")
 
         if is_my_turn:
             chosen_skill = next((s for s in vote_order if skills.get(s, False)), None)

@@ -76,10 +76,9 @@ class BattleContextBuilder:
         target_is_enemy = bool(target_res.get("target_is_enemy", True))
         target_pool = opp_status if target_is_enemy else my_status
 
-        if locked_target_slot and target_pool.get(locked_target_slot, {}).get("alive", False):
-            target_slot = locked_target_slot
-        else:
-            target_slot = target_res["target_slot"]
+        # Deterministic TargetSelector owns target_slot exclusively (locked_target_slot ignored)
+        _ = locked_target_slot
+        target_slot = target_res["target_slot"]
 
         if target_slot:
             target_name = str(target_pool.get(target_slot, {}).get("name", target_res["target_name"]))
@@ -147,6 +146,16 @@ class BattleContextBuilder:
                     }
                 )
 
+        recommended_target_dict = {
+            "slot": target_slot,
+            "name": target_name,
+            "camp": "敵方" if target_is_enemy else "我方",
+            "role": target_info.get("role", "一般單位"),
+            "threat": target_info.get("threat_mechanism", ""),
+            "weakness": target_info.get("counter_weakness", ""),
+        }
+        enemy_target_dict = recommended_target_dict if target_is_enemy else {}
+
         return {
             "is_my_turn": is_my_turn,
             "active_shikigami_slot": active_slot,
@@ -157,13 +166,8 @@ class BattleContextBuilder:
             "recommended_skill_order": self._compute_skill_votes(enriched_my_team),
             "my_player_team": enriched_my_team,
             "opp_alive_units": enriched_opp_team,
-            "enemy_target": {
-                "slot": target_slot,
-                "name": target_name,
-                "role": target_info.get("role", "一般單位"),
-                "threat": target_info.get("threat_mechanism", ""),
-                "weakness": target_info.get("counter_weakness", ""),
-            },
+            "recommended_target": recommended_target_dict,
+            "enemy_target": enemy_target_dict,
             "recommended_target_slot": target_slot,
             "recommended_target_name": target_name,
             "recommended_target_tag": target_info.get("role", "一般單位"),

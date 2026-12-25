@@ -6,6 +6,7 @@ availability boxes over the game client using physical pixels (`SetWindowPos`) a
 """
 
 import logging
+import os
 import tkinter as tk
 from typing import Any
 
@@ -20,7 +21,10 @@ from onmyoji_helper.infra.win32_window import (
     WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
     apply_extended_window_style,
+    get_root_hwnd,
     get_tk_win32_hwnd,
+    get_window_pid,
+    matches_game_foreground,
 )
 
 logger = logging.getLogger("OnmyojiHelper")
@@ -73,9 +77,29 @@ class BattleOverlayUI:
             logger.warning(f"⚠️ [BattleOverlayUI] Failed to configure click-through style: {exc}")
 
     def sync_position(self, hwnd: int) -> None:
-        """Synchronizes overlay physical position and size with the target game client area."""
+        """Synchronizes overlay physical position/size and hides cleanly when minimized/backgrounded."""
         try:
             if not hwnd or not win32gui.IsWindow(hwnd):
+                return
+
+            game_root = get_root_hwnd(hwnd)
+            is_minimized = bool(
+                win32gui.IsIconic(hwnd)
+                or (game_root and win32gui.IsIconic(game_root))
+                or (game_root and not win32gui.IsWindowVisible(game_root))
+            )
+            fg_hwnd = win32gui.GetForegroundWindow()
+            fg_pid = get_window_pid(fg_hwnd) if fg_hwnd else 0
+            game_pid = get_window_pid(game_root or hwnd) or get_window_pid(hwnd)
+            is_bg_other_app = bool(
+                fg_hwnd
+                and not matches_game_foreground(fg_hwnd, hwnd, game_root, game_pid)
+                and fg_pid != os.getpid()
+            )
+            if is_minimized or is_bg_other_app:
+                self.canvas.delete("all")
+                if self.window.state() == "normal":
+                    self.window.withdraw()
                 return
 
             left, top, right, bottom = win32gui.GetClientRect(hwnd)
@@ -251,12 +275,17 @@ class BattleOverlayUI:
             return
 
         colors = {"s1": "#FF9900", "s2": "#FF3333", "s3": "#33FF33", "s4": "#33CCFF"}
+        slots_map = (
+            detector.get_effective_physical_slots(int(img_w), int(img_h))
+            if hasattr(detector, "get_effective_physical_slots")
+            else detector.PHYSICAL_SLOTS
+        )
         for logical_name in ("s1", "s2", "s3", "s4"):
             physical_slot = mapping.get(logical_name)
             if physical_slot is None:
                 continue
 
-            s_rx1, s_ry1, s_rx2, s_ry2 = detector.PHYSICAL_SLOTS[physical_slot]
+            s_rx1, s_ry1, s_rx2, s_ry2 = slots_map[physical_slot]
             sx1, sy1 = self._project_point(img_w * s_rx1, img_h * s_ry1, canvas_w, canvas_h, img_w, img_h, crop)
             sx2, sy2 = self._project_point(img_w * s_rx2, img_h * s_ry2, canvas_w, canvas_h, img_w, img_h, crop)
 

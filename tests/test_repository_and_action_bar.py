@@ -112,6 +112,46 @@ def test_action_bar_detector_prep_capture_and_active_turn_matching() -> None:
     assert len(detector.prep_templates) == 0
 
 
+def test_p1_action_bar_unknown_return_and_onmyoji_margin_rejection() -> None:
+    """BUG-P1-4: Below CONF_THRESHOLD returns UNKNOWN_SHIKIGAMI (not top slot's name),
+    and flat weak scores without Top1-Top2 margin (Onmyoji 6th unit) are rejected."""
+    import sys
+    from unittest.mock import patch
+
+    detector = ActionBarDetector()
+    w, h = 1280, 720
+    picks = ["葛", "帝", "骷", "閻", "連"]
+    prep_frame = np.full((h, w, 3), 20, dtype=np.uint8)
+    box_w, box_h = int(w * detector.pw), int(h * detector.ph)
+    y_top, gap = int(h * detector.py), int(w * detector.pgap)
+    for i in range(5):
+        _paint_distinct_avatar_tile(prep_frame, int(w * detector.px) + i * gap, y_top, box_w, box_h, i)
+    assert detector.capture_prep_templates(prep_frame, our_picks=picks) is True
+
+    # Blank uniform combat frame -> score ~ 0 < 0.15 -> MUST return UNKNOWN_SHIKIGAMI!
+    blank_turn = np.full((h, w, 3), 50, dtype=np.uint8)
+    slot, shiki, sc = detector.identify_active_turn(blank_turn)
+    assert slot is None and shiki == UNKNOWN_SHIKIGAMI and sc < detector.CONF_THRESHOLD
+
+    # Simulated Onmyoji turn: weak flat similarity (Top1=0.19, Top2=0.17, margin=0.02 < 0.045) -> REJECTED!
+    flat_scores = iter([0.19, 0.17, 0.14, 0.11, 0.10])
+    with patch("onmyoji_helper.vision.action_bar_detector.cv2.minMaxLoc", side_effect=lambda _r: (0.0, next(flat_scores), (0, 0), (0, 0))):
+        onmyoji_slot, onmyoji_name, _ = detector.identify_active_turn(prep_frame)
+    assert onmyoji_slot is None and onmyoji_name == UNKNOWN_SHIKIGAMI
+
+    # Distinct weak match (Top1=0.20 on first iter Slot 5='連', Top2=0.08, margin=0.12 >= 0.045) -> STILL ACCEPTED!
+    sharp_scores = iter([0.20, 0.08, 0.06, 0.05, 0.04])
+    with patch("onmyoji_helper.vision.action_bar_detector.cv2.minMaxLoc", side_effect=lambda _r: (0.0, next(sharp_scores), (0, 0), (0, 0))):
+        ok_slot, ok_name, _ = detector.identify_active_turn(prep_frame)
+    assert ok_slot == "Slot 5" and ok_name == "連"
+
+    if sys.platform == "win32":
+        from onmyoji_helper.infra import win32_window as ww
+
+        assert ww._user32.GetParent.argtypes is not None
+        assert ww._user32.IsIconic.argtypes is not None
+
+
 def test_xor_cipher_roundtrip_and_tags_csv_parser() -> None:
     payload = "陰陽師鬥技助手_XOR_Roundtrip_2026".encode()
     encrypted = xor_transform_bytes(payload)

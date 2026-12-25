@@ -297,6 +297,7 @@ class ShikigamiDraftMatcher:
         self.full_to_short: dict[str, str] = {}
         self.valid_shorts: set[str] = set()
         self.single_char_exact_map: dict[str, str] = {}
+        self.multi_short_map: dict[str, str] = {}
         self.multi_short_set: set[str] = set()
         self.multi_char_keys_desc: list[tuple[str, str]] = []
         self.rarity_variant_lookup: dict[tuple[str, str], str] = {}
@@ -312,15 +313,20 @@ class ShikigamiDraftMatcher:
             if len(ck) == 1:
                 self.single_char_exact_map[ck] = cv
 
-        for ms in multi_char_shorts:
-            cms = clean_ocr_text(ms).lstrip("'")
-            if len(cms) >= 2:
-                self.multi_short_set.add(cms)
+        # Populate normalized -> canonical Traditional short mapping (valid_shorts first)
         for sv in self.valid_shorts:
             if len(sv) >= 2:
-                self.multi_short_set.add(sv)
+                csv = clean_ocr_text(sv).lstrip("'")
+                if len(csv) >= 2:
+                    self.multi_short_map.setdefault(csv, sv)
+        for ms in multi_char_shorts:
+            raw_ms = str(ms).strip().lstrip("'")
+            cms = clean_ocr_text(raw_ms).lstrip("'")
+            if len(cms) >= 2:
+                self.multi_short_map.setdefault(cms, raw_ms)
+        self.multi_short_set = set(self.multi_short_map.keys())
 
-        combined: dict[str, str] = {ms: ms for ms in self.multi_short_set if len(ms) >= 2}
+        combined: dict[str, str] = dict(self.multi_short_map)
         for ck, cv in self.full_to_short.items():
             if len(ck) >= 2:
                 combined[ck] = cv
@@ -334,7 +340,11 @@ class ShikigamiDraftMatcher:
         for sv in self.valid_shorts:
             for prefix in RARITY_PREFIXES:
                 if sv.startswith(prefix) and len(sv) > len(prefix):
-                    self.rarity_variant_lookup[(prefix, sv[len(prefix) :])] = sv
+                    base_sv = sv[len(prefix) :]
+                    self.rarity_variant_lookup[(prefix, base_sv)] = sv
+                    clean_base = clean_ocr_text(base_sv)
+                    if clean_base:
+                        self.rarity_variant_lookup[(prefix, clean_base)] = sv
 
         for ck, cv in self.full_to_short.items():
             if len(ck) >= 3:
@@ -365,9 +375,11 @@ class ShikigamiDraftMatcher:
             stage = "exact_single" if len(cleaned) == 1 else "exact_full"
             return DraftMatchHit(sv, cleaned, stage, raw_text)
 
-        # 2. Exact multi-char canonical short hit
-        if cleaned in self.multi_short_set:
-            return DraftMatchHit(cleaned, cleaned, "exact_multi_short", raw_text)
+        # 2. Exact multi-char canonical short hit (always returns Traditional short_name)
+        if cleaned in self.multi_short_map:
+            return DraftMatchHit(
+                self.multi_short_map[cleaned], cleaned, "exact_multi_short", raw_text
+            )
 
         # 3. Single-character OCR token guard: NEVER fall through to substring or fuzzy matching
         if len(cleaned) == 1:

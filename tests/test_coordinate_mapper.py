@@ -122,3 +122,38 @@ def test_letterbox_16_by_10_crop_offset_and_dpi_combined() -> None:
             jx, jy = CoordinateMapper.apply_gaussian_jitter(1921, -359, 12.0, bounds)
             assert bounds[0] + 4 <= jx <= bounds[2] - 4
             assert bounds[1] + 4 <= jy <= bounds[3] - 4
+
+
+def test_capture_crop_black_borders_guards_dark_cutscene_strips() -> None:
+    """BUG-P0-7: Asymmetric dark ult bottoms & near-black frames stay uncropped (no 1.3x DPI distortion),
+    while genuine 125% DWM DPI margins & 16:10 letterboxes crop cleanly."""
+    import numpy as np
+
+    from onmyoji_helper.infra.capture_engine import crop_black_borders
+
+    # 1. Dark ult frame with black bottom strip (y: 0..480 lit, 480..720 black) -> NO fake crop!
+    ult_bgr = np.zeros((720, 1280, 3), dtype=np.uint8)
+    ult_bgr[0:480, 0:1280] = 90
+    ult_gray = np.zeros((720, 1280), dtype=np.uint8)
+    ult_gray[0:480, 0:1280] = 90
+    out_bgr, _, crop_ult = crop_black_borders(ult_bgr, ult_gray, need_gray=False)
+    assert out_bgr.shape[:2] == (720, 1280)
+    assert crop_ult == CropOffset(x0=0, y0=0, client_w=1280, client_h=720)
+
+    # 2. Genuine 125% DWM DPI surface (logical 1144x648 inside physical 1430x810) -> cropped to 1144x648!
+    dpi_bgr = np.zeros((810, 1430, 3), dtype=np.uint8)
+    dpi_bgr[0:648, 0:1144] = 80
+    dpi_gray = np.zeros((810, 1430), dtype=np.uint8)
+    dpi_gray[0:648, 0:1144] = 80
+    out_dpi, _, crop_dpi = crop_black_borders(dpi_bgr, dpi_gray, need_gray=False)
+    assert out_dpi.shape[:2] == (648, 1144)
+    assert crop_dpi == CropOffset(x0=0, y0=0, client_w=1430, client_h=810)
+
+    # 3. Genuine 16:10 letterbox (48px top/bottom bars around 1536x864) inside 125% DPI 1920x1200!
+    lb_bgr = np.zeros((1200, 1920, 3), dtype=np.uint8)
+    lb_bgr[48:912, 0:1536] = 85
+    lb_gray = np.zeros((1200, 1920), dtype=np.uint8)
+    lb_gray[48:912, 0:1536] = 85
+    out_lb, _, crop_lb = crop_black_borders(lb_bgr, lb_gray, need_gray=False)
+    assert out_lb.shape[:2] == (864, 1536)
+    assert crop_lb == CropOffset(x0=0, y0=48, client_w=1920, client_h=1200)

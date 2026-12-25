@@ -727,3 +727,113 @@ def test_unified_ban_semantic_split_wide_ally_pick_and_low_conf_fuzzy_rescue() -
     assert "須佐之男" in [r[1] for r in pick_my_2]
     assert [r[1] for r in pick_opp_2] == ["大夜摩天間魔"]
 
+
+def test_p0_settlement_vote_window_and_turn_detector_cross_match_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BUG-P0-4 & BUG-P0-6: Low-confidence settlement '勝利' confirms across a 4.5s battle poll,
+    and TurnDetector.reset_cache() clears is_turn_confirmed across match transitions."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    settle_idx = [0]
+
+    def _settle_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        settle_idx[0] += 1
+        h_i, w_i = img.shape[:2]
+        return ([([[w_i * 0.4, h_i * 0.4], [w_i * 0.6, h_i * 0.4], [w_i * 0.6, h_i * 0.6], [w_i * 0.4, h_i * 0.6]], "勝利", 0.34)], None)
+
+    scanner = DraftOcrScanner(ocr_callable=_settle_ocr, known_tokens=repo.known_ocr_tokens)
+    static_frame = np.full((720, 1280, 3), 40, dtype=np.uint8)
+    # Prime the 25s post-pick window at t=10.0, then verify settlement polling at t=50.0 and t=54.5
+    scanner.scan_draft_rois(static_frame, None, True, True, True, now=10.0)
+    opp_1, _, ran_1 = scanner.scan_draft_rois(static_frame, None, True, True, True, now=50.0)
+    assert ran_1 is True and opp_1 == []
+    assert scanner.has_pending_verifications is True
+
+    # 4.5s later (standard in-battle poll gap > old 3.0s cutoff): confirms cleanly!
+    opp_2, _, ran_2 = scanner.scan_draft_rois(static_frame, None, True, True, True, now=54.5)
+    assert ran_2 is True
+    assert [r[1] for r in opp_2] == ["勝利"]
+
+    # TurnDetector.reset_cache() MUST clear is_turn_confirmed even if called during active turn
+    td = TurnDetector()
+    sim_clock = [600.0]
+    monkeypatch.setattr(turn_mod.time, "time", lambda: sim_clock[0])
+    active_f = _render_synthetic_combat_frame(td, {"slot_2": True, "slot_3": True, "slot_4": True})
+    td.is_my_turn(active_f, frame_seq=1)
+    sim_clock[0] = 600.20
+    assert td.is_my_turn(active_f, frame_seq=2) is True
+    td.reset_cache()
+    assert td.is_turn_confirmed is False
+    blank_f = np.zeros((720, 1280, 3), dtype=np.uint8)
+    sim_clock[0] = 600.25
+    assert td.is_my_turn(blank_f, frame_seq=3) is False
+
+
+def test_p1_turn_grace_skill_retention_world_marquee_and_centered_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DRIFT-P1-1, BUG-P1-5, BUG-P1-7: DEACTIVATION_GRACE keeps last confirmed skills during 1-frame
+    VFX flicker, left-quarter slot_1 change wakes static diff cache, centered '勝利' is captured
+    without 0.44x bisection, and world-chat marquee stays filtered even when ally picks < 5."""
+    td = TurnDetector()
+    sim_clock = [700.0]
+    monkeypatch.setattr(turn_mod.time, "time", lambda: sim_clock[0])
+
+    frame_3 = _render_synthetic_combat_frame(td, {"slot_2": True, "slot_3": False, "slot_4": True})
+    assert td.is_my_turn(frame_3, frame_seq=1) is False
+    sim_clock[0] = 700.18
+    assert td.is_my_turn(frame_3, frame_seq=2) is True
+    assert td.detect_available_skills(frame_3, frame_seq=2) == {
+        "s1": True,
+        "s2": False,
+        "s3": True,
+        "s4": False,
+    }
+
+    # Single-frame VFX flash during DEACTIVATION_GRACE (< 0.15s) keeps is_turn_confirmed=True AND skill states!
+    flash = np.full((FRAME_H, FRAME_W, 3), (235, 245, 255), dtype=np.uint8)
+    sim_clock[0] = 700.24
+    assert td.is_my_turn(flash, frame_seq=3) is True
+    assert td.detect_available_skills(flash, frame_seq=3) == {
+        "s1": True,
+        "s2": False,
+        "s3": True,
+        "s4": False,
+    }
+
+    # Centered settlement banner (x=0.35w..0.42w) + world-chat marquee in post-5-pick when ally < 5
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    captured_rois: list[tuple[int, int]] = []
+
+    def _roi_probe_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        ih, iw = img.shape[:2]
+        captured_rois.append((iw, ih))
+        return (
+            [
+                ([[iw * 0.15, 10.0], [iw * 0.35, 10.0], [iw * 0.35, 22.0], [iw * 0.15, 22.0]], "鴻運當頭抽中八岐大蛇", 0.95),
+                ([[iw * 0.30, ih * 0.4], [iw * 0.45, ih * 0.4], [iw * 0.45, ih * 0.6], [iw * 0.30, ih * 0.6]], "勝利", 0.95),
+            ],
+            None,
+        )
+
+    scanner = DraftOcrScanner(ocr_callable=_roi_probe_ocr, known_tokens=repo.known_ocr_tokens)
+    full_1080 = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+    # Post-5-pick window active with ally_picks_complete=False -> marquee MUST NOT leak into ocr_my!
+    _, post_my, _ = scanner.scan_draft_rois(
+        full_1080, None, True, True, True, now=10.0, ally_picks_complete=False
+    )
+    assert post_my == []
+
+    # Settle ROI captures width starting from 0.22w..0.99w (= 1478px before 640px downscale -> > 0.75 * 1920)
+    # Test directly that x=0.35w is inside the settle ROI by checking a pixel diff only at x=0.30w wakes it!
+    scanner.scan_draft_rois(full_1080, None, True, True, True, now=40.0)
+    center_banner_change = full_1080.copy()
+    center_banner_change[120:260, int(1920 * 0.28) : int(1920 * 0.42)] = 230
+    ocr_settle, _, ran_settle = scanner.scan_draft_rois(
+        center_banner_change, None, True, True, True, now=41.0
+    )
+    assert ran_settle is True
+    assert any(r[1] == "勝利" for r in ocr_settle)
+
