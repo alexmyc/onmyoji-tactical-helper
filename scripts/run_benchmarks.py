@@ -105,24 +105,76 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
 
 
-def _measure(fn: Callable[[], Any], iterations: int = 1000, warmup: int = 80) -> dict[str, float | int]:
+def _measure(
+    fn: Callable[[], Any],
+    iterations: int = 1000,
+    warmup: int = 80,
+    runs: int = 5,
+) -> dict[str, float | int]:
+    """Executes warmup followed by `runs` independent batches, reporting median P50/P95/P99/Mean & P99 stdev."""
     for _ in range(warmup):
         fn()
 
-    samples_ms: list[float] = []
-    for _ in range(iterations):
-        t0 = time.perf_counter_ns()
-        fn()
-        elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
-        samples_ms.append(elapsed_ms)
+    p50_runs: list[float] = []
+    p95_runs: list[float] = []
+    p99_runs: list[float] = []
+    mean_runs: list[float] = []
 
-    samples_ms.sort()
+    for _ in range(max(1, runs)):
+        samples_ms: list[float] = []
+        for _ in range(iterations):
+            t0 = time.perf_counter_ns()
+            fn()
+            elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+            samples_ms.append(elapsed_ms)
+        samples_ms.sort()
+        p50_runs.append(_percentile(samples_ms, 0.50))
+        p95_runs.append(_percentile(samples_ms, 0.95))
+        p99_runs.append(_percentile(samples_ms, 0.99))
+        mean_runs.append(statistics.fmean(samples_ms))
+
+    p99_stdev = statistics.stdev(p99_runs) if len(p99_runs) >= 2 else 0.0
     return {
         "iterations": iterations,
-        "p50_ms": round(_percentile(samples_ms, 0.50), 4),
-        "p95_ms": round(_percentile(samples_ms, 0.95), 4),
-        "p99_ms": round(_percentile(samples_ms, 0.99), 4),
-        "mean_ms": round(statistics.fmean(samples_ms), 4),
+        "runs": max(1, runs),
+        "p50_ms": round(statistics.median(p50_runs), 4),
+        "p95_ms": round(statistics.median(p95_runs), 4),
+        "p99_ms": round(statistics.median(p99_runs), 4),
+        "mean_ms": round(statistics.median(mean_runs), 4),
+        "p99_stdev_ms": round(p99_stdev, 4),
+    }
+
+
+def _benchmark_idle_polling_cpu(
+    duration_sec: float = 3.6,
+    poll_interval_sec: float = 1.2,
+) -> dict[str, float | int]:
+    """Measures actual process CPU% while running the static 1.2s sleep-mode motion-diff gate."""
+    roi = np.random.default_rng(7).integers(0, 255, size=(345, 700), dtype=np.uint8)
+    prev_blur = get_downsampled_blur(roi)
+    assert prev_blur is not None
+
+    polls = max(1, int(round(duration_sec / max(0.05, poll_interval_sec))))
+    t_wall_0 = time.perf_counter()
+    t_cpu_0 = time.process_time()
+    for _ in range(polls):
+        curr = get_downsampled_blur(roi)
+        assert curr is not None
+        _ = cv2.mean(cv2.absdiff(curr, prev_blur))[0]
+        time.sleep(poll_interval_sec)
+    cpu_elapsed = max(0.0, time.process_time() - t_cpu_0)
+    wall_elapsed = max(1e-6, time.perf_counter() - t_wall_0)
+
+    single_core_pct = (cpu_elapsed / wall_elapsed) * 100.0
+    cpu_cores = max(1, os.cpu_count() or 1)
+    host_pct = single_core_pct / float(cpu_cores)
+    return {
+        "poll_interval_sec": round(poll_interval_sec, 2),
+        "polls_executed": polls,
+        "wall_seconds": round(wall_elapsed, 3),
+        "cpu_cores": cpu_cores,
+        "process_cpu_pct_single_core": round(single_core_pct, 4),
+        "host_cpu_pct_normalized": round(host_pct, 4),
     }
 
 
@@ -436,6 +488,7 @@ def main(argv: list[str] | None = None) -> None:
         cycles=args.llm_cycles,
         skip=args.skip_llm_memory,
     )
+    idle_polling_cpu = _benchmark_idle_polling_cpu(duration_sec=3.6, poll_interval_sec=1.2)
 
     results = {
         "metadata": {
@@ -444,17 +497,23 @@ def main(argv: list[str] | None = None) -> None:
             "processor": platform.processor() or platform.machine(),
             "opencv_version": cv2.__version__,
             "numpy_version": np.__version__,
+            "methodology": "warmup + median across 5 independent runs per stage",
             "command": "python scripts/run_benchmarks.py",
         },
         "benchmarks": {
-            "xmind_counter_tree_scoring": _measure(bench_xmind, iterations=2000),
-            "shikigami_repo_lru_lookup": _measure(bench_repo_lookup, iterations=5000),
-            "noisy_2d_affine_spatial_tracker": _measure(bench_noisy_affine_tracker, iterations=1000),
-            "mixed_dpi_coordinate_projection": _measure(bench_dpi_projection, iterations=5000),
-            "draft_roi_motion_diff_gate": _measure(bench_motion_diff_gate, iterations=2000),
-            "turn_detector_sobel_hsv_full_pass": _measure(bench_turn_detector_full, iterations=500),
-            "e2e_synthetic_frame_to_hud": _measure(bench_e2e_frame_to_hud, iterations=500),
+            "xmind_counter_tree_scoring": _measure(bench_xmind, iterations=1000, warmup=80, runs=5),
+            "shikigami_repo_lru_lookup": _measure(bench_repo_lookup, iterations=2000, warmup=100, runs=5),
+            "noisy_2d_affine_spatial_tracker": _measure(
+                bench_noisy_affine_tracker, iterations=500, warmup=80, runs=5
+            ),
+            "mixed_dpi_coordinate_projection": _measure(bench_dpi_projection, iterations=2000, warmup=100, runs=5),
+            "draft_roi_motion_diff_gate": _measure(bench_motion_diff_gate, iterations=1000, warmup=80, runs=5),
+            "turn_detector_sobel_hsv_full_pass": _measure(
+                bench_turn_detector_full, iterations=150, warmup=40, runs=5
+            ),
+            "e2e_synthetic_frame_to_hud": _measure(bench_e2e_frame_to_hud, iterations=150, warmup=40, runs=5),
         },
+        "idle_polling_cpu": idle_polling_cpu,
         "llm_memory_lifecycle": llm_memory_lifecycle,
     }
 
@@ -463,13 +522,19 @@ def main(argv: list[str] | None = None) -> None:
     out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
     print(f"Saved benchmark results to {out_path}\n")
-    print("| Stage | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) |")
-    print("| :--- | :---: | :---: | :---: | :---: |")
+    print("| Stage | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | P99 Stdev (ms) |")
+    print("| :--- | :---: | :---: | :---: | :---: | :---: |")
     for name, m in results["benchmarks"].items():
         print(
             f"| `{name}` | `{m['p50_ms']:.3f}` | `{m['p95_ms']:.3f}` | "
-            f"`{m['p99_ms']:.3f}` | `{m['mean_ms']:.3f}` |"
+            f"`{m['p99_ms']:.3f}` | `{m['mean_ms']:.3f}` | `{m['p99_stdev_ms']:.3f}` |"
         )
+    print(
+        f"\nIdle Sleep-Mode Polling CPU ({idle_polling_cpu['poll_interval_sec']}s cadence): "
+        f"{idle_polling_cpu['process_cpu_pct_single_core']:.3f}% single-core / "
+        f"{idle_polling_cpu['host_cpu_pct_normalized']:.4f}% normalized host "
+        f"({idle_polling_cpu['cpu_cores']} logical cores)"
+    )
 
     print("\nLLM Memory Lifecycle:")
     if llm_memory_lifecycle.get("status") == "measured":

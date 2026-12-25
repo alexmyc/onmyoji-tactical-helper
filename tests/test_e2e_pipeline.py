@@ -12,19 +12,24 @@ import cv2
 import numpy as np
 import pytest
 
-import onmyoji_helper.vision.turn_detector as turn_mod
-from onmyoji_helper.automation.coordinate_mapper import (
+pytest.importorskip("win32gui")
+
+import onmyoji_helper.vision.turn_detector as turn_mod  # noqa: E402
+from onmyoji_helper.automation.battle_executor import AutoBattleExecutor  # noqa: E402
+from onmyoji_helper.automation.coordinate_mapper import (  # noqa: E402
     CoordinateMapper,
     project_cropped_to_physical_client,
 )
-from onmyoji_helper.decision.battle_context import BattleContextBuilder
-from onmyoji_helper.decision.llm_engine import TacticalEngine
-from onmyoji_helper.domain.models import CropOffset
-from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle
-from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
-from onmyoji_helper.ui.battle_presenter import BattlePresenter
-from onmyoji_helper.vision.spatial_tracker import StateParser
-from onmyoji_helper.vision.turn_detector import TurnDetector
+from onmyoji_helper.decision.battle_context import BattleContextBuilder  # noqa: E402
+from onmyoji_helper.decision.llm_engine import TacticalEngine  # noqa: E402
+from onmyoji_helper.domain.models import CropOffset  # noqa: E402
+from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle  # noqa: E402
+from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
+from onmyoji_helper.infra.capture_engine import crop_black_borders  # noqa: E402
+from onmyoji_helper.ui.battle_presenter import BattlePresenter  # noqa: E402
+from onmyoji_helper.vision.action_bar_detector import ActionBarDetector  # noqa: E402
+from onmyoji_helper.vision.spatial_tracker import StateParser  # noqa: E402
+from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
 
 
 class _StubRootWindow:
@@ -219,3 +224,148 @@ def test_end_to_end_synthetic_combat_pipeline(monkeypatch: pytest.MonkeyPatch) -
     assert mapped is not None
     sx, sy, bounds = mapped
     assert bounds[0] <= sx <= bounds[2] and bounds[1] <= sy <= bounds[3]
+
+
+def _paint_golden_avatar(canvas: np.ndarray, x: int, y: int, w: int, h: int, idx: int) -> None:
+    tile = np.full((h, w, 3), 24 + idx * 14, dtype=np.uint8)
+    if idx == 0:
+        cv2.circle(tile, (w // 2, h // 2), min(w, h) // 3, (235, 85, 45), -1)
+    elif idx == 1:
+        cv2.rectangle(tile, (8, 8), (w - 8, h - 8), (45, 225, 105), 4)
+        cv2.circle(tile, (w // 2, h // 2), min(w, h) // 5, (250, 250, 250), -1)
+    elif idx == 2:
+        pts = np.array([[w // 2, 6], [6, h - 6], [w - 6, h - 6]], dtype=np.int32)
+        cv2.fillPoly(tile, [pts], (60, 125, 245))
+    elif idx == 3:
+        cv2.line(tile, (0, h // 2), (w, h // 2), (255, 220, 40), 6)
+        cv2.line(tile, (w // 2, 0), (w // 2, h), (255, 60, 200), 6)
+    else:
+        for step in range(4, w, 10):
+            cv2.line(tile, (step, 0), (step, h), (240, 240, 120), 3)
+    canvas[y : y + h, x : x + w] = tile
+
+
+def test_golden_16_by_9_synthetic_end_to_end_regression(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Privacy-free synthetic 16:9 (1280x720) golden E2E regression covering border crop,
+    ActionBar portrait match, TurnDetector, StateParser occlusion, TargetSelector, Rule LLM,
+    Skill-First AutoBattleExecutor dispatch, and 100%/125% physical DPI projection."""
+    sim_clock = [800.0]
+    monkeypatch.setattr(turn_mod.time, "time", lambda: sim_clock[0])
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    td = TurnDetector()
+    abd = ActionBarDetector()
+    tracker = StateParser()
+    builder = BattleContextBuilder(repo=repo)
+    engine = TacticalEngine(force_rule_only=True)
+
+    w, h = 1280, 720
+    # Synthesize 16:9 draft reveal frame & combat frame (matching Slot 4 '閻' with lit golden S3!)
+    draft_raw = np.full((h, w, 3), 24, dtype=np.uint8)
+    box_w, box_h = int(w * abd.pw), int(h * abd.ph)
+    y_top, gap = int(h * abd.py), int(w * abd.pgap)
+    for i in range(5):
+        _paint_golden_avatar(draft_raw, int(w * abd.px) + i * gap, y_top, box_w, box_h, i)
+
+    combat_raw = np.full((h, w, 3), (18, 20, 24), dtype=np.uint8)
+    _paint_golden_avatar(
+        combat_raw, int(w * abd.rx), int(h * abd.ry), int(w * abd.rw), int(h * abd.rh), 1
+    )
+    for slot_k, lit in (("slot_1", True), ("slot_2", False), ("slot_3", True), ("slot_4", False)):
+        rx1, ry1, rx2, ry2 = td.PHYSICAL_SLOTS[slot_k]
+        cx = int(round(w * (rx1 + rx2) * 0.5))
+        cy = int(round(h * (ry1 + ry2) * 0.5))
+        if lit:
+            cv2.circle(combat_raw, (cx, cy), 27, (38, 178, 245), -1, cv2.LINE_AA)
+            cv2.circle(combat_raw, (cx, cy), 28, (235, 245, 255), 2, cv2.LINE_AA)
+        else:
+            cv2.circle(combat_raw, (cx, cy), 27, (54, 54, 54), -1, cv2.LINE_AA)
+            cv2.circle(combat_raw, (cx, cy), 28, (158, 158, 158), 2, cv2.LINE_AA)
+
+    gray_combat = cv2.cvtColor(combat_raw, cv2.COLOR_BGR2GRAY)
+    cropped_combat, _, crop_meta = crop_black_borders(combat_raw, gray_combat, need_gray=False)
+    assert cropped_combat.shape[:2] == (h, w)
+    assert crop_meta == CropOffset(x0=0, y0=0, client_w=w, client_h=h)
+
+    my_draft = ["葛", "帝", "骷", "閻", "連"]
+    opp_draft = ["玲", "SP桃", "葛", "酒吞", "季"]
+    assert abd.capture_prep_templates(draft_raw, our_picks=my_draft, lock_on_success=True) is True
+    active_slot, active_shiki, act_score = abd.identify_active_turn(cropped_combat)
+    assert active_slot == "Slot 4" and active_shiki == "閻" and act_score >= 0.70
+
+    assert td.is_my_turn(cropped_combat, frame_seq=1) is False
+    sim_clock[0] = 800.18
+    assert td.is_my_turn(cropped_combat, frame_seq=2) is True
+    skills = td.detect_available_skills(cropped_combat, frame_seq=2)
+    assert skills == {"s1": True, "s2": False, "s3": True, "s4": False}
+    mapping = td.get_skill_mapping(cropped_combat, frame_seq=2)
+    live_slots = td.get_effective_physical_slots(w, h)
+    monkeypatch.undo()
+
+    full_boxes: list[dict[str, float | int]] = [
+        {"cls": 0, "cx": w * r, "cy": h * 0.30} for r in (0.48, 0.57, 0.66, 0.75, 0.84)
+    ] + [
+        {"cls": 1, "cx": w * r, "cy": h * 0.62} for r in (0.130, 0.315, 0.495, 0.665, 0.835)
+    ]
+    tracker.parse_frame(my_draft, opp_draft, full_boxes, w, h, now=800.20)
+    # Next frame occludes Enemy Slot 1 (0.75w) -> affine tracker retains Slot 1 coordinate within tolerance
+    occl_boxes = [b for b in full_boxes if not (b["cls"] == 0 and abs(float(b["cx"]) - w * 0.75) < 5.0)]
+    my_s, opp_s = tracker.parse_frame(my_draft, opp_draft, occl_boxes, w, h, now=800.40)
+    assert opp_s["Slot 1"]["alive"] is True
+    assert abs(opp_s["Slot 1"]["pos"][0] - int(w * 0.75)) <= 4
+
+    payload = builder.build_payload(
+        my_status=my_s,
+        opp_status=opp_s,
+        is_my_turn=True,
+        skill_states=skills,
+        active_slot=active_slot,
+        active_shiki_name=active_shiki,
+    )
+    decision = engine.get_tactical_advice(payload, mode="RULE")
+    assert decision["chosen_skill"] == "S3"
+    assert decision["target_slot"] == "Slot 1"
+
+    clicks: list[tuple[str, int, int]] = []
+    executor = AutoBattleExecutor(
+        min_turn_cooldown=0.05,
+        retry_cooldown_range=None,
+        reaction_delay_range=(0.0, 0.0),
+        inter_click_delay_range=(0.0, 0.0),
+        target_jitter_px=0.0,
+        skill_jitter_px=0.0,
+        input_backend=lambda act, x, y: (clicks.append((act, x, y)) or True),
+        foreground_checker=lambda _h: True,
+        client_to_screen_fn=lambda _h, ix, iy, iw, ih: (ix, iy, (0, 0, iw, ih)),
+        key_checker=lambda _vk: False,
+        uipi_checker=lambda _h: False,
+    )
+    ok_exec, _ = executor.execute_turn_action(
+        hwnd=777,
+        img_w=w,
+        img_h=h,
+        active_shiki_name=active_shiki,
+        chosen_skill=payload["chosen_skill"],
+        scope=payload["skill_scope"],
+        target_slot=payload["recommended_target_slot"],
+        target_name=payload["recommended_target_name"],
+        target_is_enemy=payload["target_is_enemy"],
+        available_skills=skills,
+        skill_mapping=mapping,
+        physical_slots=live_slots,
+        my_status=my_s,
+        opp_status=opp_s,
+        crop=crop_meta,
+        skip_initial_reaction_sleep=True,
+        skills_detail=payload.get("active_shikigami_skills"),
+    )
+    assert ok_exec is True and len(clicks) == 2
+    s3_rx1, s3_ry1, s3_rx2, s3_ry2 = live_slots["slot_3"]
+    assert clicks[0] == ("click", int(round(((s3_rx1 + s3_rx2) * 0.5) * w)), int(round(((s3_ry1 + s3_ry2) * 0.5) * h)))
+    assert abs(clicks[1][1] - int(round(w * 0.75))) <= 4 and abs(clicks[1][2] - int(round(h * 0.30))) <= 4
+
+    px_125, py_125 = project_cropped_to_physical_client(
+        clicks[1][1], clicks[1][2], w, h, 1600, 900, crop=CropOffset(0, 0, 1600, 900)
+    )
+    assert abs(px_125 - clicks[1][1] * 1.25) <= 1.0 and abs(py_125 - clicks[1][2] * 1.25) <= 1.0

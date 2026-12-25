@@ -5,87 +5,110 @@
     "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
     "opencv_version": "5.0.0",
     "numpy_version": "2.5.3",
+    "methodology": "warmup + median across 5 independent runs per stage",
     "command": "python scripts/run_benchmarks.py"
   },
   "benchmarks": {
     "xmind_counter_tree_scoring": {
-      "iterations": 2000,
-      "p50_ms": 0.0705,
-      "p95_ms": 0.0933,
-      "p99_ms": 0.114,
-      "mean_ms": 0.0726
+      "iterations": 1000,
+      "runs": 5,
+      "p50_ms": 0.0576,
+      "p95_ms": 0.0598,
+      "p99_ms": 0.0633,
+      "mean_ms": 0.058,
+      "p99_stdev_ms": 0.0154
     },
     "shikigami_repo_lru_lookup": {
-      "iterations": 5000,
+      "iterations": 2000,
+      "runs": 5,
       "p50_ms": 0.0003,
       "p95_ms": 0.0004,
       "p99_ms": 0.0004,
-      "mean_ms": 0.0003
+      "mean_ms": 0.0003,
+      "p99_stdev_ms": 0.0001
     },
     "noisy_2d_affine_spatial_tracker": {
-      "iterations": 1000,
-      "p50_ms": 0.2528,
-      "p95_ms": 0.2848,
-      "p99_ms": 0.3994,
-      "mean_ms": 0.2556
+      "iterations": 500,
+      "runs": 5,
+      "p50_ms": 0.2424,
+      "p95_ms": 0.2663,
+      "p99_ms": 0.3487,
+      "mean_ms": 0.244,
+      "p99_stdev_ms": 0.0736
     },
     "mixed_dpi_coordinate_projection": {
-      "iterations": 5000,
-      "p50_ms": 0.003,
-      "p95_ms": 0.0032,
-      "p99_ms": 0.0036,
-      "mean_ms": 0.003
+      "iterations": 2000,
+      "runs": 5,
+      "p50_ms": 0.0028,
+      "p95_ms": 0.0029,
+      "p99_ms": 0.0033,
+      "mean_ms": 0.0028,
+      "p99_stdev_ms": 0.0001
     },
     "draft_roi_motion_diff_gate": {
-      "iterations": 2000,
-      "p50_ms": 0.4575,
-      "p95_ms": 0.4781,
-      "p99_ms": 0.6117,
-      "mean_ms": 0.4605
+      "iterations": 1000,
+      "runs": 5,
+      "p50_ms": 0.4234,
+      "p95_ms": 0.4314,
+      "p99_ms": 0.4535,
+      "mean_ms": 0.4237,
+      "p99_stdev_ms": 0.0141
     },
     "turn_detector_sobel_hsv_full_pass": {
-      "iterations": 500,
-      "p50_ms": 2.0969,
-      "p95_ms": 3.2219,
-      "p99_ms": 4.2999,
-      "mean_ms": 2.2646
+      "iterations": 150,
+      "runs": 5,
+      "p50_ms": 1.7856,
+      "p95_ms": 1.9704,
+      "p99_ms": 2.3968,
+      "mean_ms": 1.8207,
+      "p99_stdev_ms": 0.2538
     },
     "e2e_synthetic_frame_to_hud": {
-      "iterations": 500,
-      "p50_ms": 2.5312,
-      "p95_ms": 4.1757,
-      "p99_ms": 5.504,
-      "mean_ms": 2.7971
+      "iterations": 150,
+      "runs": 5,
+      "p50_ms": 2.2202,
+      "p95_ms": 2.6022,
+      "p99_ms": 3.045,
+      "mean_ms": 2.271,
+      "p99_stdev_ms": 0.1074
     }
+  },
+  "idle_polling_cpu": {
+    "poll_interval_sec": 1.2,
+    "polls_executed": 3,
+    "wall_seconds": 3.605,
+    "cpu_cores": 16,
+    "process_cpu_pct_single_core": 0.4334,
+    "host_cpu_pct_normalized": 0.0271
   },
   "llm_memory_lifecycle": {
     "status": "measured",
     "model_file": "gemma-4-E2B-it-Q4_K_M.gguf",
     "model_size_gb": 2.89,
-    "baseline_working_set_mb": 2.4,
-    "baseline_private_commit_mb": 943.3,
+    "baseline_working_set_mb": 2.5,
+    "baseline_private_commit_mb": 943.9,
     "cycles": [
       {
         "cycle": 1,
-        "load_seconds": 5.528,
-        "unload_seconds": 0.744,
-        "loaded_working_set_mb": 1661.2,
-        "unloaded_working_set_mb": 2.0,
-        "reclaimed_working_set_mb": 1659.2,
-        "loaded_private_commit_mb": 3752.9,
-        "unloaded_private_commit_mb": 1007.7,
-        "reclaimed_private_commit_mb": 2745.2
+        "load_seconds": 4.623,
+        "unload_seconds": 0.559,
+        "loaded_working_set_mb": 1661.6,
+        "unloaded_working_set_mb": 2.2,
+        "reclaimed_working_set_mb": 1659.4,
+        "loaded_private_commit_mb": 3753.5,
+        "unloaded_private_commit_mb": 1007.2,
+        "reclaimed_private_commit_mb": 2746.3
       },
       {
         "cycle": 2,
-        "load_seconds": 2.59,
-        "unload_seconds": 0.585,
-        "loaded_working_set_mb": 1578.3,
-        "unloaded_working_set_mb": 2.0,
-        "reclaimed_working_set_mb": 1576.3,
-        "loaded_private_commit_mb": 3755.0,
-        "unloaded_private_commit_mb": 1007.1,
-        "reclaimed_private_commit_mb": 2747.9
+        "load_seconds": 2.459,
+        "unload_seconds": 0.554,
+        "loaded_working_set_mb": 1583.6,
+        "unloaded_working_set_mb": 2.1,
+        "reclaimed_working_set_mb": 1581.5,
+        "loaded_private_commit_mb": 3755.5,
+        "unloaded_private_commit_mb": 1009.4,
+        "reclaimed_private_commit_mb": 2746.1
       }
     ]
   }

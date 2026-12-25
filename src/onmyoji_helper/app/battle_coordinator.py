@@ -12,6 +12,7 @@ import random
 import threading
 import time
 import tkinter as tk
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,10 +21,11 @@ import win32gui
 
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
 from onmyoji_helper.decision.battle_context import BattleContextBuilder
+from onmyoji_helper.decision.llm_engine import TacticalEngine
 from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI, OperatingMode
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.capture_engine import CaptureEngine
-from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
+from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager, TacticalEngineProtocol
 from onmyoji_helper.ui.battle_presenter import BattlePresenter
 from onmyoji_helper.vision.action_bar_detector import ActionBarDetector
 from onmyoji_helper.vision.spatial_tracker import StateParser
@@ -61,8 +63,14 @@ class AITacticalManager:
     MY_TURN_MEAN_DRIFT_RATIO: float = 0.025
     MY_TURN_MAX_DRIFT_RATIO: float = 0.045
 
-    def __init__(self, repository: ShikigamiRepository | None = None) -> None:
-        self.models: ModelLifecycleManager = ModelLifecycleManager()
+    def __init__(
+        self,
+        repository: ShikigamiRepository | None = None,
+        engine_factory: Callable[[], TacticalEngineProtocol] | None = None,
+    ) -> None:
+        self.models: ModelLifecycleManager = ModelLifecycleManager(
+            engine_factory=engine_factory or TacticalEngine
+        )
         self.repository: ShikigamiRepository | None = repository
         self.context_builder: BattleContextBuilder | None = None
         self.parser: StateParser = StateParser()

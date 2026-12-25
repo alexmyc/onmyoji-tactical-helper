@@ -472,8 +472,9 @@ def run_application(argv: list[str] | None = None) -> None:
         return
 
     from onmyoji_helper.app.battle_coordinator import AITacticalManager
+    from onmyoji_helper.decision.llm_engine import TacticalEngine
 
-    tactical_mgr = AITacticalManager(repository=repository)
+    tactical_mgr = AITacticalManager(repository=repository, engine_factory=TacticalEngine)
     mode_controller = ModeController(tactical_mgr)
     ui_queue: queue.Queue[tuple[str | None, list[str], list[str], list[str], list[str], str]] = (
         queue.Queue()

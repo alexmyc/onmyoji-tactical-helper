@@ -152,6 +152,37 @@ def test_p1_action_bar_unknown_return_and_onmyoji_margin_rejection() -> None:
         assert ww._user32.IsIconic.argtypes is not None
 
 
+def test_infra_and_domain_enforce_unidirectional_import_boundaries() -> None:
+    """AST architectural guard: `infra/` and `domain/` must never import upward from
+    `decision/`, `vision/`, `automation/`, `ui/`, or `app/`."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "src" / "onmyoji_helper"
+    forbidden_prefixes = (
+        "onmyoji_helper.decision",
+        "onmyoji_helper.vision",
+        "onmyoji_helper.automation",
+        "onmyoji_helper.ui",
+        "onmyoji_helper.app",
+    )
+    violations: list[str] = []
+    for layer in ("domain", "infra"):
+        for py_file in (root / layer).glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                mod_name = ""
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    mod_name = node.module
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith(forbidden_prefixes):
+                            violations.append(f"{py_file.name}: import {alias.name}")
+                if mod_name.startswith(forbidden_prefixes):
+                    violations.append(f"{py_file.name}: from {mod_name}")
+    assert violations == [], f"Upward layer import violations detected: {violations}"
+
+
 def test_xor_cipher_roundtrip_and_tags_csv_parser() -> None:
     payload = "陰陽師鬥技助手_XOR_Roundtrip_2026".encode()
     encrypted = xor_transform_bytes(payload)

@@ -2,11 +2,15 @@
 
 import time
 
-from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
-from onmyoji_helper.decision.target_selector import TargetSelector
-from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
-from onmyoji_helper.infra.win32_input import VK_F12
-from onmyoji_helper.vision.turn_detector import TurnDetector
+import pytest
+
+pytest.importorskip("win32gui")
+
+from onmyoji_helper.automation.battle_executor import AutoBattleExecutor  # noqa: E402
+from onmyoji_helper.decision.target_selector import TargetSelector  # noqa: E402
+from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
+from onmyoji_helper.infra.win32_input import VK_F12  # noqa: E402
+from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
 
 MOCK_TAGS = {
     "神啟荒": {

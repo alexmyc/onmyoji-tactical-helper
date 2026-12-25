@@ -474,7 +474,7 @@ class DraftOcrScanner:
 
     @staticmethod
     def _configure_ort_sessions(ocr_engine: Any) -> None:
-        """Applies Bilibili spider's non-spinning ORT session tuning without touching CUDA VRAM."""
+        """Configures non-spinning ONNX Runtime sessions on CPU/DirectML without touching CUDA VRAM."""
         try:
             import onnxruntime as ort
 
@@ -770,10 +770,9 @@ class DraftOcrScanner:
     ) -> tuple[list[Any], list[Any]]:
         """Splits full-width Ban-phase OCR boxes into `(raw_my, raw_opp)` using semantic cues + cx.
 
-        Directly adapts Bilibili spider's `split_ban_ocr_by_side`: prioritizes proximity to explicit
-        `敵方禁選`/`對方禁選` vs `我方禁選` anchors before falling back to horizontal geometry,
-        while always routing global phase/control headers to `raw_opp` so DraftFSM never misses
-        Ban phase entry, match start, or settlement.
+        Prioritizes spatial proximity to explicit enemy-ban vs. ally-ban UI anchors before falling
+        back to horizontal geometry, while always routing global phase/control headers to `raw_opp`
+        so DraftFSM never misses Ban phase entry, match start, or settlement.
         """
         if not ocr_items or roi_w <= 0 or roi_h <= 0:
             return [], []
@@ -947,7 +946,7 @@ class DraftOcrScanner:
             else cv2.resize(upper_roi_color, (target_w, target_h), interpolation=interp)
         )
 
-        # Uniform 4-zone dark-frame rescue across the full game width (matches Bilibili spider)
+        # Uniform 4-zone dark-frame rescue across the full upper draft width
         img_proc, _ = preprocess_draft_roi_for_ocr(img_resized)
         padded_roi = cv2.copyMakeBorder(
             img_proc, TOP_BAN_PAD_PX, 4, 4, TOP_BAN_PAD_PX, cv2.BORDER_REPLICATE

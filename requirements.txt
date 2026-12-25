@@ -4,7 +4,7 @@ opencv-python>=4.8.0
 
 # Neural Detection & OCR Runtime
 ultralytics>=8.0.0
-rapidocr-onnxruntime>=1.3.0
+rapidocr-onnxruntime==1.4.4
 
 # Windows System & Window Inspection
 pygetwindow>=0.0.9

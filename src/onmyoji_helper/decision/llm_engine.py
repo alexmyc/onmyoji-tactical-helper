@@ -9,36 +9,17 @@ import gc
 import json
 import logging
 import os
-import sys
 from typing import Any
 
 from onmyoji_helper.infra.env_loader import get_clean_env
 from onmyoji_helper.infra.paths import get_app_base_dir, resolve_asset_path
+from onmyoji_helper.infra.win32_privilege import trim_process_memory
 
 logger = logging.getLogger("OnmyojiHelper")
 
 VALID_SLOTS = frozenset({"Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"})
 VALID_SKILLS = frozenset({"S1", "S2", "S3", "S4"})
 _TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
-
-
-def trim_process_memory() -> None:
-    """Hints the Windows memory manager to trim released working-set pages back to the OS."""
-    if sys.platform != "win32":
-        return
-    try:
-        kernel32 = ctypes.windll.kernel32
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        handle = kernel32.GetCurrentProcess()
-        kernel32.SetProcessWorkingSetSize.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-        ]
-        kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
-        kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
-    except Exception as exc:
-        logger.debug(f"[TacticalEngine] Process working set trim skipped: {exc}")
 
 
 def is_force_lite_engine() -> bool:

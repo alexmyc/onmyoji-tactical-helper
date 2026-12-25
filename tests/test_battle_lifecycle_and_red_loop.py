@@ -8,15 +8,17 @@ import cv2
 import numpy as np
 import pytest
 
-import onmyoji_helper.app.battle_coordinator as coord_mod
-from onmyoji_helper.app.battle_coordinator import AITacticalManager
-from onmyoji_helper.app.mode_controller import ModeController
-from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
-from onmyoji_helper.domain.models import CaptureFrame, CropOffset
-from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle
-from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
-from onmyoji_helper.vision.action_bar_detector import ActionBarDetector
-from onmyoji_helper.vision.turn_detector import TurnDetector
+pytest.importorskip("win32gui")
+
+import onmyoji_helper.app.battle_coordinator as coord_mod  # noqa: E402
+from onmyoji_helper.app.battle_coordinator import AITacticalManager  # noqa: E402
+from onmyoji_helper.app.mode_controller import ModeController  # noqa: E402
+from onmyoji_helper.automation.battle_executor import AutoBattleExecutor  # noqa: E402
+from onmyoji_helper.domain.models import CaptureFrame, CropOffset  # noqa: E402
+from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle  # noqa: E402
+from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
+from onmyoji_helper.vision.action_bar_detector import ActionBarDetector  # noqa: E402
+from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
 
 
 class _SyncRootStub:
@@ -817,3 +819,96 @@ def test_p1_presenter_epoch_guard_and_match_ended_fsm_sync() -> None:
     mgr.reset_to_blank(None)
     assert mgr.consume_match_ended() is True
     assert mgr.consume_match_ended() is False
+
+
+def test_ten_consecutive_match_cycles_model_load_infer_unload_zero_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """10-match lifecycle stability test: verifies Protocol DI engine creation, active inference,
+    stale-epoch protection, and complete `Llama.close()` unloading across 10 consecutive matches."""
+    import builtins
+    import sys
+    import types
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+
+    created_llamas: list[Any] = []
+    created_yolos: list[Any] = []
+
+    class _TrackedLlama:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _TrackedEngine:
+        def __init__(self) -> None:
+            self.llm = _TrackedLlama(len(created_llamas) + 1)
+            created_llamas.append(self.llm)
+
+        def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
+            return {
+                "mode": mode,
+                "chosen_skill": payload.get("chosen_skill", "S1"),
+                "target_slot": payload.get("recommended_target_slot"),
+                "advice": f"match#{self.llm.idx}",
+            }
+
+        def release(self) -> None:
+            if self.llm is not None:
+                self.llm.close()
+                self.llm = None
+
+    class _FakeYOLO:
+        def __init__(self, _path: str) -> None:
+            self.model = object()
+            created_yolos.append(self)
+
+    fake_ultra = types.SimpleNamespace(YOLO=_FakeYOLO)
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultra)
+    real_import = builtins.__import__
+    monkeypatch.setattr(
+        builtins,
+        "__import__",
+        lambda name, g=None, loc=None, fl=(), lv=0: fake_ultra
+        if name == "ultralytics"
+        else real_import(name, g, loc, fl, lv),
+    )
+    monkeypatch.setattr("onmyoji_helper.infra.model_lifecycle.os.path.isfile", lambda _p: True)
+
+    mgr = AITacticalManager(repository=repo, engine_factory=_TrackedEngine)
+    monkeypatch.setattr(mgr.models, "purge_cuda_cache", lambda: None)
+
+    prev_epoch = mgr.models.get_epoch()
+    for match_idx in range(1, 11):
+        assert mgr.models.ensure_loaded() is True
+        cur_epoch = mgr.models.get_epoch()
+        assert cur_epoch > prev_epoch
+        assert mgr.models.has_active_gpu_llm() is True
+
+        adv = mgr.models.run_llm_advice({"chosen_skill": "S3", "recommended_target_slot": "Slot 1"})
+        assert adv is not None and adv["advice"] == f"match#{match_idx}"
+
+        # Stale epoch from previous match MUST NEVER tear down the active match's models!
+        assert mgr.models.unload_all(expected_epoch=prev_epoch) is False
+        assert mgr.models.has_active_gpu_llm() is True
+
+        cur_llama = created_llamas[-1]
+        if match_idx % 2 == 1:
+            mgr.reset_for_next_match()
+        else:
+            mgr.reset_to_blank(None)
+
+        assert cur_llama.closed is True
+        assert mgr.models.tactical_engine is None
+        assert mgr.models.yolo_model is None
+        assert mgr.models.has_active_gpu_llm() is False
+        assert mgr.models._warmup_started is False
+        prev_epoch = cur_epoch
+
+    assert len(created_llamas) == 10
+    assert len(created_yolos) == 10
+    assert all(llama.closed for llama in created_llamas)

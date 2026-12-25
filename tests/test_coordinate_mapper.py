@@ -4,13 +4,15 @@ from unittest.mock import patch
 
 import pytest
 
-from onmyoji_helper.automation.coordinate_mapper import (
+pytest.importorskip("win32gui")
+
+from onmyoji_helper.automation.coordinate_mapper import (  # noqa: E402
     CoordinateMapper,
     project_cropped_to_physical_client,
 )
-from onmyoji_helper.domain.models import CropOffset
-from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
-from onmyoji_helper.vision.turn_detector import TurnDetector
+from onmyoji_helper.domain.models import CropOffset  # noqa: E402
+from onmyoji_helper.ui.hud_overlay import BattleOverlayUI  # noqa: E402
+from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
 
 
 @pytest.mark.parametrize("dpi_scale", [1.0, 1.25, 1.50, 2.0])

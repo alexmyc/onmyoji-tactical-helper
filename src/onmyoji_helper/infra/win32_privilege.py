@@ -190,3 +190,20 @@ def is_uipi_blocked_for_hwnd(hwnd: int) -> bool:
                 _kernel32.CloseHandle(h_proc)
             except Exception as exc:
                 logger.debug(f"[Win32Privilege] Process CloseHandle note: {exc}")
+
+
+def trim_process_memory() -> None:
+    """Hints the Windows memory manager to trim released working-set pages back to the OS."""
+    if sys.platform != "win32" or _kernel32 is None:
+        return
+    try:
+        handle = _kernel32.GetCurrentProcess()
+        _kernel32.SetProcessWorkingSetSize.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+        ]
+        _kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
+        _kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception as exc:
+        logger.debug(f"[Win32Privilege] Process working set trim skipped: {exc}")

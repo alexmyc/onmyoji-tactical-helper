@@ -9,24 +9,40 @@ import gc
 import logging
 import os
 import threading
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Protocol
 
 import numpy as np
 
-from onmyoji_helper.decision.llm_engine import TacticalEngine, trim_process_memory
 from onmyoji_helper.infra.paths import resolve_asset_path
+from onmyoji_helper.infra.win32_privilege import trim_process_memory
 
 logger = logging.getLogger("OnmyojiHelper")
+
+
+class TacticalEngineProtocol(Protocol):
+    """Minimal engine interface decoupled from concrete `decision.llm_engine` implementations."""
+
+    llm: Any
+
+    def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]: ...
+
+    def release(self) -> None: ...
 
 
 class ModelLifecycleManager:
     """Manages lazy loading, thread-safe inference, and deterministic RAM/VRAM cleanup."""
 
-    def __init__(self, yolo_filename: str = "best.pt") -> None:
+    def __init__(
+        self,
+        yolo_filename: str = "best.pt",
+        engine_factory: Callable[[], TacticalEngineProtocol] | None = None,
+    ) -> None:
         """Initializes model holders, independent YOLO / LLM locks, and epoch guard."""
         self.yolo_filename: str = yolo_filename
+        self._engine_factory: Callable[[], TacticalEngineProtocol] | None = engine_factory
         self.yolo_model: Any = None
-        self.tactical_engine: TacticalEngine | None = None
+        self.tactical_engine: TacticalEngineProtocol | None = None
         self.yolo_imgsz: int = 640
 
         self.yolo_lock: threading.Lock = threading.Lock()
@@ -115,10 +131,10 @@ class ModelLifecycleManager:
                 self.yolo_model = loaded_yolo
 
         with self.llm_lock:
-            if self.tactical_engine is None:
+            if self.tactical_engine is None and self._engine_factory is not None:
                 if callable(should_abort_fn) and should_abort_fn():
                     return False
-                loaded_engine = TacticalEngine()
+                loaded_engine = self._engine_factory()
                 if callable(should_abort_fn) and should_abort_fn():
                     try:
                         loaded_engine.release()
