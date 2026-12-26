@@ -10,14 +10,55 @@ from enum import StrEnum
 import numpy as np
 
 UNKNOWN_SHIKIGAMI: str = "未知"
+ONMYOJI_SLOT: str = "Onmyoji"
+DEFAULT_ONMYOJI_NAME: str = "陰陽師"
 
 
 class OperatingMode(StrEnum):
     """Tri-state operational mode governing AI reasoning, HUD overlays, and auto-clicking."""
 
     GREEN = "green"    # Draft assistant only (0 VRAM)
-    YELLOW = "yellow"  # Draft + HUD target/skill rings + Tactical AI advice (No auto-click)
+    YELLOW = "yellow"  # Draft + Tactical AI advice panel only (No HUD overlay, no auto-click)
     RED = "red"        # Full Auto-Battle execution + HUD + AI advice + F12/ESC emergency brake
+
+
+class AutoModeState(StrEnum):
+    """Detected state of the bottom-left Manual/Auto combat toggle button."""
+
+    MANUAL = "manual"
+    AUTO = "auto"
+    HIDDEN = "hidden"
+
+
+@dataclass(frozen=True)
+class AutoModeDetection:
+    """Result of scanning the bottom-left Manual/Auto toggle and bottom-right Auto skill bar."""
+
+    state: AutoModeState
+    button_center_norm: tuple[float, float] | None = None
+    button_center_px: tuple[int, int] | None = None
+    has_auto_bar: bool = False
+    confidence: float = 0.0
+
+
+@dataclass(frozen=True)
+class OnmyojiSpatialEstimate:
+    """Estimated or directly detected center-back arena coordinates for both Onmyoji leaders."""
+
+    ally_pos: tuple[int, int] | None = None
+    opp_pos: tuple[int, int] | None = None
+    ally_source: str = "none"
+    opp_source: str = "none"
+
+
+@dataclass(frozen=True)
+class OnmyojiSkillProfile:
+    """Skin-proof tactical profile derived from built-in skill badges above S1/S2/S3."""
+
+    inferred_onmyoji: str = DEFAULT_ONMYOJI_NAME
+    badges: dict[str, str] = field(default_factory=dict)
+    suggested_skill: str = "S1"
+    skill_details: dict[str, dict[str, object]] = field(default_factory=dict)
 
 
 class DraftPhase(StrEnum):

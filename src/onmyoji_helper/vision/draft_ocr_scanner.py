@@ -10,6 +10,7 @@ two-tier confidence verification.
 
 import logging
 import math
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -467,10 +468,13 @@ class DraftOcrScanner:
         self.prev_opp_small_blur: np.ndarray | None = None
         self.prev_my_small_blur: np.ndarray | None = None
         self.last_ocr_time: float = 0.0
+        self._last_scan_gap: float = 0.0
         self.last_window_size: tuple[int, int] = (0, 0)
         self._five_picks_enter_ts: float = 0.0
         self._token_votes: dict[str, dict[str, deque[float]]] = {}
         self._pending_latest_cols: dict[str, bool] = {}
+        self._engine_lock: threading.Lock = threading.Lock()
+        self._warmed_up: bool = False
 
     @staticmethod
     def _configure_ort_sessions(ocr_engine: Any) -> None:
@@ -515,31 +519,63 @@ class DraftOcrScanner:
 
     def _ensure_ocr_engine(self) -> Callable[[np.ndarray], tuple[Any, Any]]:
         """Lazily initializes RapidOCR (`use_cls=False`, low `text_score` for two-tier rescue)."""
-        if self._ocr_engine is None:
-            from rapidocr_onnxruntime import RapidOCR
+        with self._engine_lock:
+            if self._ocr_engine is None:
+                from rapidocr_onnxruntime import RapidOCR
 
-            rec_floor = min(0.25, max(0.15, self.known_token_min_confidence))
-            engine = RapidOCR(
-                det_use_cuda=False,
-                rec_use_cuda=False,
-                intra_op_num_threads=2,
-                inter_op_num_threads=1,
-                use_cls=False,
-                text_score=rec_floor,
-                det_limit_type="max",
-                det_limit_side_len=RAPIDOCR_DET_LIMIT_SIDE_LEN,
-                det_box_thresh=0.14,
-                det_unclip_ratio=2.0,
-                det_thresh=0.14,
-            )
-            self._configure_ort_sessions(engine)
-            self._ocr_engine = engine
-        return self._ocr_engine
+                rec_floor = min(0.25, max(0.15, self.known_token_min_confidence))
+                engine = RapidOCR(
+                    det_use_cuda=False,
+                    rec_use_cuda=False,
+                    intra_op_num_threads=2,
+                    inter_op_num_threads=1,
+                    use_cls=False,
+                    text_score=rec_floor,
+                    det_limit_type="max",
+                    det_limit_side_len=RAPIDOCR_DET_LIMIT_SIDE_LEN,
+                    det_box_thresh=0.14,
+                    det_unclip_ratio=2.0,
+                    det_thresh=0.14,
+                )
+                self._configure_ort_sessions(engine)
+                self._ocr_engine = engine
+            return self._ocr_engine
+
+    def warmup(self) -> bool:
+        """Eagerly initializes RapidOCR and runs a synthetic pass to warm ORT/DirectML kernels."""
+        with self._engine_lock:
+            if self._warmed_up:
+                return True
+        try:
+            ocr_fn = self._ensure_ocr_engine()
+            warmup_canvas = np.full((416, 960, 3), (24, 24, 28), dtype=np.uint8)
+            for idx, x0 in enumerate((90, 290, 520, 730)):
+                y0 = 100 + (idx % 2) * 36
+                cv2.line(warmup_canvas, (x0, y0), (x0 + 88, y0), (240, 242, 245), 3)
+                cv2.line(warmup_canvas, (x0 + 44, y0 - 12), (x0 + 44, y0 + 28), (240, 242, 245), 3)
+                cv2.putText(
+                    warmup_canvas,
+                    f"W{idx}X",
+                    (x0 + 6, y0 + 24),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (242, 244, 248),
+                    2,
+                    cv2.LINE_AA,
+                )
+            ocr_fn(warmup_canvas)
+            with self._engine_lock:
+                self._warmed_up = True
+            return True
+        except Exception as exc:
+            logger.debug(f"[DraftOcrScanner] OCR warmup skipped: {exc}")
+            return False
 
     def reset_motion_cache(self) -> None:
         """Resets ROI blur buffers and multi-frame OCR vote history on match reset or resize."""
         self.prev_opp_small_blur = None
         self.prev_my_small_blur = None
+        self._last_scan_gap = 0.0
         self._five_picks_enter_ts = 0.0
         self._token_votes.clear()
         self._pending_latest_cols.clear()
@@ -602,6 +638,8 @@ class DraftOcrScanner:
             if column_key == "settle"
             else TEMPORAL_VOTE_WINDOW_SEC
         )
+        if column_key != "settle" and self._last_scan_gap > 1.5:
+            vote_window = max(vote_window, min(7.0, self._last_scan_gap + 2.0))
         cutoff = now_ts - vote_window
         for tok in list(col_votes.keys()):
             dq = col_votes[tok]
@@ -1046,6 +1084,7 @@ class DraftOcrScanner:
 
         ocr_fn = self._ensure_ocr_engine()
         self.prev_opp_small_blur = curr_opp_small_blur
+        self._last_scan_gap = (now_ts - self.last_ocr_time) if self.last_ocr_time > 0.0 else 0.0
         self.last_ocr_time = now_ts
 
         conf_thresh = self.min_confidence if min_confidence is None else float(min_confidence)

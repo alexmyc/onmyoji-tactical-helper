@@ -4,8 +4,8 @@ Manages transitions across Green, Yellow, and Red modes under a strict Battle Li
 - Before 5-pick draft lock (`saved_draft_data is None`), switching to Yellow or Red arms the
   mode and pre-warms GPU models in the background while keeping `AITacticalUI` and
   `BattleOverlayUI` strictly hidden.
-- Once 5 picks lock and 5v5 battle entry is confirmed, `Yellow <-> Red` flips auto-execution
-  in-place without tearing down `BattleOverlayUI`, `AITacticalUI`, or pre-warmed GPU models.
+- Once 5 picks lock and 5v5 battle entry is confirmed, `Yellow <-> Red` flips HUD overlay +
+  auto-execution in-place without tearing down `AITacticalUI` or pre-warmed GPU models.
 """
 
 import logging

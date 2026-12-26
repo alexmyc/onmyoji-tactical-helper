@@ -472,7 +472,7 @@ class DemoSandboxController:
         mode_banner = (
             "🔴 [Red Mode Simulation — Skill-First Dry-Run (Zero OS Mouse Injection)]"
             if case["mode"] == OperatingMode.RED.value
-            else "🟡 [Yellow Mode — Non-Activating HUD + Tactical Advisor]"
+            else "🟡 [Yellow Mode — Tactical AI Advisor Only, No HUD Overlay]"
         )
         en_summary = (
             f"• Active Turn (`ActionBarDetector`): [{case['active_slot']}] {actor_bi}\n"

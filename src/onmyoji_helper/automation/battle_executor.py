@@ -487,3 +487,35 @@ class AutoBattleExecutor:
 
         logger.info(action_msg)
         return True, action_msg
+
+    def click_normalized_point(
+        self,
+        hwnd: int,
+        norm_x: float,
+        norm_y: float,
+        img_w: int,
+        img_h: int,
+        crop: CropOffset | None = None,
+        jitter_px: float = 3.0,
+    ) -> bool:
+        """Executes a single safe, DPI-mapped click (used for Manual/Auto bypass toggles)."""
+        if (
+            self.safety.stop_event.is_set()
+            or self.poll_kill_switch_once()
+            or img_w <= 0
+            or img_h <= 0
+        ):
+            return False
+        if self.check_uipi_privilege_block(hwnd):
+            return False
+        if not self.is_game_window_foreground(hwnd, allow_reclaim_from_self=True):
+            return False
+
+        mapped = self.map_image_to_screen(
+            hwnd, float(norm_x) * img_w, float(norm_y) * img_h, img_w, img_h, crop=crop
+        )
+        if mapped is None:
+            return False
+        sx, sy, win_bounds = mapped
+        jx, jy = CoordinateMapper.apply_gaussian_jitter(sx, sy, float(jitter_px), win_bounds)
+        return self._humanized_click(hwnd, jx, jy)

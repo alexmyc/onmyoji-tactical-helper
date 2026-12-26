@@ -390,6 +390,15 @@ def test_opening_preemptive_pause_never_locks_until_skill_bar_my_turn_ready(
             mgr.presenter.overlay_ui = _WindowStub()  # type: ignore[assignment]
 
     monkeypatch.setattr(mgr.presenter, "ensure_windows", _stub_ensure_windows)
+    orig_parse_frame = mgr.parser.parse_frame
+    parsed_opp_snapshots: list[dict[str, dict[str, Any]]] = []
+
+    def _spy_parse_frame(*args: Any, **kwargs: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        res = orig_parse_frame(*args, **kwargs)
+        parsed_opp_snapshots.append({k: dict(v) for k, v in res[1].items()})
+        return res
+
+    monkeypatch.setattr(mgr.parser, "parse_frame", _spy_parse_frame)
     orig_sched_ov = mgr.presenter.schedule_overlay_frame
 
     def _spy_overlay(**kwargs: Any) -> None:
@@ -412,7 +421,7 @@ def test_opening_preemptive_pause_never_locks_until_skill_bar_my_turn_ready(
     ctrl.save_and_handle_five_picks(ui_stub.root, my_picks, opp_picks, draft_frame, 9999)  # type: ignore[arg-type]
 
     deadline = time.time() + 2.5
-    while (frame_idx_holder[0] < 8 or len(overlay_snapshots) < 2) and time.time() < deadline:
+    while (frame_idx_holder[0] < 8 or len(parsed_opp_snapshots) < 2) and time.time() < deadline:
         time.sleep(0.015)
 
     # Even across 4 completely motionless tilted 先機 frames (idx 0..3) + TurnDetector's 2-frame debounce (idx 4),
@@ -425,11 +434,14 @@ def test_opening_preemptive_pause_never_locks_until_skill_bar_my_turn_ready(
     assert mgr.battle_has_started is True
     assert mgr.has_calibrated_on_my_turn is True
     assert mgr.is_provisional_baseline is False
+    # Yellow Mode must keep HUD overlay disabled (AI tactical panel only!)
+    assert mgr.show_overlay is False
+    assert overlay_snapshots == []
     assert len(mgr.parser.baseline_opp) == 5
     assert abs(mgr.parser.baseline_opp["Slot 5"][0] - (w * 0.25)) <= 2.0
     assert abs(mgr.parser.baseline_opp["Slot 1"][0] - (w * 0.55)) <= 2.0
     assert abs(mgr.parser.baseline_opp["Slot 4"][0] - (w * 0.65)) <= 2.0
-    assert abs(overlay_snapshots[-1]["Slot 1"]["pos"][0] - (w * 0.55)) <= 3.0
+    assert abs(parsed_opp_snapshots[-1]["Slot 1"]["pos"][0] - (w * 0.55)) <= 3.0
 
     mgr.reset_for_next_match()
 
@@ -635,6 +647,7 @@ def test_red_mode_max_turn_retries_circuit_breaker_downgrades_to_yellow(
     # 1 initial cast + 5 retries = 6 dispatches * 2 clicks ([skill, target]) = 12 clicks max, then auto-downgrade!
     assert ctrl.current_mode == "yellow"
     assert mgr.auto_battle_enabled is False
+    assert mgr.show_overlay is False
     assert len(clicks) == (1 + mgr.MAX_TURN_RETRIES) * 2
     assert "重試達上限" in ui_stub.lbl_status.text
 

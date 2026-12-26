@@ -4,15 +4,19 @@ Marshals tactical text updates and HUD overlay rendering onto the Tkinter main t
 via `.after(0, ...)` with strict error isolation so UI glitches never disrupt CV or auto-clicks.
 """
 
+from __future__ import annotations
+
 import logging
 import time
 import tkinter as tk
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from onmyoji_helper.domain.models import CropOffset
-from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 from onmyoji_helper.ui.tactical_panel import AITacticalUI
+
+if TYPE_CHECKING:
+    from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -86,6 +90,8 @@ class BattlePresenter:
 
             if show_overlay:
                 try:
+                    from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
+
                     if self.overlay_ui is None or not self.overlay_ui.winfo_exists():
                         self.overlay_ui = BattleOverlayUI(root_window)
                         self._overlay_ui_internal = True
@@ -93,6 +99,15 @@ class BattlePresenter:
                 except Exception as exc:
                     self._overlay_ui_alive = False
                     self._warn_throttled(f"⚠️ [BattlePresenter] 建立 Overlay 覆蓋層異常 (不影響主循環): {exc}")
+            elif self.overlay_ui is not None:
+                ov_to_close = self.overlay_ui
+                self.overlay_ui = None
+                self._overlay_ui_alive = False
+                self._overlay_ui_internal = False
+                try:
+                    ov_to_close.close()
+                except Exception as exc:
+                    logger.debug(f"[BattlePresenter] Overlay close on non-overlay mode skipped: {exc}")
 
         try:
             root_window.after(0, _create)
@@ -217,6 +232,26 @@ class BattlePresenter:
             root_window.after(0, _hide)
         except Exception as exc:
             logger.debug(f"[BattlePresenter] Overlay hide schedule skipped: {exc}")
+
+    def destroy_overlay(self, root_window: tk.Tk | None) -> None:
+        """Destroys ONLY `overlay_ui` on the main thread while preserving `ai_ui` and `_session_epoch`."""
+        ov_to_destroy = self.overlay_ui
+        self.overlay_ui = None
+        self._overlay_ui_alive = False
+        self._overlay_ui_internal = False
+        if root_window is None or ov_to_destroy is None:
+            return
+
+        def _destroy_ov() -> None:
+            try:
+                ov_to_destroy.close()
+            except Exception as exc:
+                logger.debug(f"[BattlePresenter] Overlay destroy skipped: {exc}")
+
+        try:
+            root_window.after(0, _destroy_ov)
+        except Exception as exc:
+            logger.debug(f"[BattlePresenter] Overlay destroy schedule skipped: {exc}")
 
     def reset_blank(self, root_window: tk.Tk | None) -> None:
         """Clears text and overlay canvas elements on match completion."""

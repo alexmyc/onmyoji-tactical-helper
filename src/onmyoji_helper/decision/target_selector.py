@@ -38,6 +38,8 @@ class TargetSelector:
         opp_status: dict[str, dict[str, Any]],
         tags_db: ShikigamiRepository | dict[str, Any],
         is_my_turn: bool = True,
+        override_skill_details: dict[str, Any] | None = None,
+        override_suggested_skill: str | None = None,
     ) -> dict[str, Any]:
         """Determines optimal skill selection and target positioning for the current frame."""
         repo = self._resolve_repo(tags_db)
@@ -57,8 +59,16 @@ class TargetSelector:
 
         shiki_info = repo.get_tag_info(active_shiki_name)
         prio_roles = shiki_info.get("priority_target_roles", {})
-        skills_detail = shiki_info.get("skill_details", {})
-        db_suggested = shiki_info.get("suggested_skill", "S3")
+        skills_detail = (
+            override_skill_details
+            if override_skill_details is not None
+            else shiki_info.get("skill_details", {})
+        )
+        db_suggested = (
+            override_suggested_skill
+            if override_suggested_skill is not None
+            else shiki_info.get("suggested_skill", "S3")
+        )
 
         chosen_skill = self._determine_best_skill(
             skill_states=skill_states,
@@ -159,7 +169,24 @@ class TargetSelector:
         if valid_skills.get(suggested, False):
             return suggested
 
-        for sk in ("S3", "S2", "S4", "S1"):
+        default_order = ("S3", "S2", "S4", "S1")
+        ranked_order = sorted(
+            enumerate(default_order),
+            key=lambda item: (
+                rank_val
+                if isinstance(
+                    (
+                        rank_val := (
+                            skills_detail.get(item[1], {}) or skills_detail.get(item[1].lower(), {})
+                        ).get("rank")
+                    ),
+                    int,
+                )
+                else 10 + item[0],
+                item[0],
+            ),
+        )
+        for _, sk in ranked_order:
             if valid_skills.get(sk, False):
                 return sk
         return "S1"

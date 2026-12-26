@@ -16,11 +16,18 @@ Why DWM DPI-virtualized windows require logical-buffer scaling:
 import logging
 import random
 from collections.abc import Callable
-
-import win32gui
+from typing import Any
 
 from onmyoji_helper.domain.models import CropOffset
 from onmyoji_helper.infra.win32_window import get_root_hwnd
+
+win32gui: Any = None
+try:
+    import win32gui as _win32gui
+
+    win32gui = _win32gui
+except ImportError:
+    pass
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -86,7 +93,7 @@ class CoordinateMapper:
             return self._custom_mapper(hwnd, int(round(img_x)), int(round(img_y)), img_w, img_h)
 
         try:
-            if not hwnd or not win32gui.IsWindow(hwnd):
+            if win32gui is None or not hwnd or not win32gui.IsWindow(hwnd):
                 return None
 
             left, top, right, bottom = win32gui.GetClientRect(hwnd)

@@ -16,18 +16,32 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import cv2
 import numpy as np
 import win32gui
 
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
 from onmyoji_helper.decision.battle_context import BattleContextBuilder
 from onmyoji_helper.decision.llm_engine import TacticalEngine
-from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI, OperatingMode
+from onmyoji_helper.domain.models import (
+    ONMYOJI_SLOT,
+    UNKNOWN_SHIKIGAMI,
+    AutoModeState,
+    OnmyojiSkillProfile,
+    OnmyojiSpatialEstimate,
+    OperatingMode,
+)
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.capture_engine import CaptureEngine
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager, TacticalEngineProtocol
 from onmyoji_helper.ui.battle_presenter import BattlePresenter
 from onmyoji_helper.vision.action_bar_detector import ActionBarDetector
+from onmyoji_helper.vision.auto_mode_detector import AutoModeButtonDetector
+from onmyoji_helper.vision.onmyoji_skill_badge import OnmyojiSkillBadgeDetector
+from onmyoji_helper.vision.onmyoji_spatial_addon import (
+    estimate_onmyoji_positions,
+    separate_backrow_onmyoji_boxes,
+)
 from onmyoji_helper.vision.spatial_tracker import StateParser
 from onmyoji_helper.vision.turn_detector import TurnDetector
 
@@ -62,6 +76,14 @@ class AITacticalManager:
     STEALTH_FALLBACK_DELAY_SEC: float = 5.5
     MY_TURN_MEAN_DRIFT_RATIO: float = 0.025
     MY_TURN_MAX_DRIFT_RATIO: float = 0.045
+    BYPASS_TRIGGER_ATTEMPTS: int = 3
+    MAX_BYPASS_PER_TURN: int = 1
+    MAX_CONSECUTIVE_BYPASSES: int = 2
+    BYPASS_MIN_DWELL_SEC: float = 0.85
+    BYPASS_MAX_DWELL_SEC: float = 2.60
+    BYPASS_RESTORE_WAIT_MAX_SEC: float = 3.0
+    BYPASS_CLICK_COOLDOWN_SEC: float = 0.35
+    BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
 
     def __init__(
         self,
@@ -76,6 +98,8 @@ class AITacticalManager:
         self.parser: StateParser = StateParser()
         self.turn_detector: TurnDetector = TurnDetector()
         self.action_bar_detector: ActionBarDetector = ActionBarDetector()
+        self.onmyoji_badge_detector: OnmyojiSkillBadgeDetector = OnmyojiSkillBadgeDetector()
+        self.auto_mode_detector: AutoModeButtonDetector = AutoModeButtonDetector()
         self.presenter: BattlePresenter = BattlePresenter()
         self.auto_executor: AutoBattleExecutor = AutoBattleExecutor()
         self.mode_controller: Any = None
@@ -115,6 +139,22 @@ class AITacticalManager:
         self._decision_ready_ts: float = 0.0
         self._turn_settle_delay: float = 1.2
         self._match_ended_event: threading.Event = threading.Event()
+        self.latest_onmyoji_spatial: OnmyojiSpatialEstimate | None = None
+        self._cached_onmyoji_profile: OnmyojiSkillProfile | None = None
+
+        self._bypass_state: str = "IDLE"
+        self._bypass_started_ts: float = 0.0
+        self._bypass_last_click_ts: float = 0.0
+        self._bypass_restore_started_ts: float = 0.0
+        self._bypass_pre_avatar: np.ndarray | None = None
+        self._bypass_btn_norm: tuple[float, float] = AutoModeButtonDetector.DEFAULT_BUTTON_CENTER_NORM
+        self._bypass_count_this_turn: int = 0
+        self._consecutive_bypass_turns: int = 0
+        self._bypass_trigger_attempts: int = 0
+        self._bypass_restore_attempts: int = 0
+        self._bypass_saw_hidden: bool = False
+        self._bypass_turn_advanced: bool = False
+        self._had_normal_attempt_this_turn: bool = False
 
     def consume_match_ended(self) -> bool:
         """Returns True once when a battle session ended naturally via 8s no-detection timeout."""
@@ -180,11 +220,14 @@ class AITacticalManager:
         with self.session_lock, self._state_lock:
             self.user_closed = False
             self.stop_requested = False
-            self.show_overlay = target in (OperatingMode.YELLOW.value, OperatingMode.RED.value)
+            self.show_overlay = target == OperatingMode.RED.value
             self.auto_battle_enabled = target == OperatingMode.RED.value
             self.latest_auto_action_text = ""
             self._decision_ready_ts = 0.0
             active_combat = self.is_active_session and self.battle_has_started
+
+        if not self.show_overlay:
+            self.presenter.destroy_overlay(self.root_window)
 
         if target in (OperatingMode.YELLOW.value, OperatingMode.RED.value) and (
             has_locked_draft or active_combat
@@ -193,6 +236,7 @@ class AITacticalManager:
 
         if target == OperatingMode.RED.value:
             self.auto_executor.reset_for_match()
+            self._reset_bypass_state()
             if has_locked_draft or active_combat:
                 self.auto_executor.start_kill_switch_monitor(on_emergency_stop=self._handle_emergency_stop)
                 try:
@@ -212,14 +256,18 @@ class AITacticalManager:
                 except Exception as exc:
                     logger.debug(f"[BattleCoordinator] Initial Red Mode window check skipped: {exc}")
         else:
+            self._reset_bypass_state()
             self.auto_executor.stop_immediately()
 
         self.wake_loop()
 
     def disable_auto_battle(self, reason: str = "") -> None:
-        """Immediately stops Red Mode clicking while keeping Yellow Mode HUD and advice active."""
+        """Immediately stops Red Mode clicking and tears down HUD overlay while keeping AI advice active."""
         self.auto_battle_enabled = False
+        self.show_overlay = False
+        self._reset_bypass_state()
         self.auto_executor.stop_immediately()
+        self.presenter.destroy_overlay(self.root_window)
         msg = (
             f"⚠️ 已手動緊急煞車，切回黃色模式 ({reason})"
             if reason
@@ -254,6 +302,8 @@ class AITacticalManager:
     def close_ui_sync(self, unload_models: bool = True) -> None:
         """Synchronously halts active battle threads, resets tracker baselines, and releases models."""
         self.auto_battle_enabled = False
+        self.show_overlay = False
+        self._reset_bypass_state()
         self.auto_executor.stop_immediately()
         self.wake_loop()
 
@@ -263,6 +313,8 @@ class AITacticalManager:
             self.is_active_session = False
             self.battle_has_started = False
             self._reset_entry_gate_state()
+            self.latest_onmyoji_spatial = None
+            self._cached_onmyoji_profile = None
             self.presenter.destroy_all(self.root_window)
 
         if self.battle_thread and self.battle_thread.is_alive():
@@ -272,6 +324,7 @@ class AITacticalManager:
         with self.models.yolo_lock:
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
+            self.auto_mode_detector.reset()
 
         if unload_models and not self.is_active_session:
             self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
@@ -297,6 +350,22 @@ class AITacticalManager:
         self._opp_drift_streak = 0
         self._my_drift_streak = 0
         self._last_my_turn_flag = False
+
+    def _reset_bypass_state(self, reset_consecutive: bool = True) -> None:
+        """Clears Red Mode Manual->Auto->Manual bypass state cleanly."""
+        self._bypass_state = "IDLE"
+        self._bypass_started_ts = 0.0
+        self._bypass_last_click_ts = 0.0
+        self._bypass_restore_started_ts = 0.0
+        self._bypass_pre_avatar = None
+        self._bypass_count_this_turn = 0
+        self._bypass_trigger_attempts = 0
+        self._bypass_restore_attempts = 0
+        self._bypass_saw_hidden = False
+        self._bypass_turn_advanced = False
+        self._had_normal_attempt_this_turn = False
+        if reset_consecutive:
+            self._consecutive_bypass_turns = 0
 
     @staticmethod
     def _extract_valid_combat_points(
@@ -488,6 +557,7 @@ class AITacticalManager:
         self.battle_has_started = False
         self.no_box_start_time = 0.0
         self._reset_entry_gate_state()
+        self._reset_bypass_state()
         self.auto_executor.stop_immediately()
         self.wake_loop()
 
@@ -498,11 +568,14 @@ class AITacticalManager:
             self.my_slot_map.clear()
             self.last_turn_key = None
             self._decision_ready_ts = 0.0
+            self.latest_onmyoji_spatial = None
+            self._cached_onmyoji_profile = None
 
         with self.models.yolo_lock:
             self.action_bar_detector.reset()
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
+            self.auto_mode_detector.reset()
 
         if self.mode_controller and hasattr(self.mode_controller, "clear_draft_data"):
             self.mode_controller.clear_draft_data()
@@ -521,12 +594,15 @@ class AITacticalManager:
             self.is_active_session = False
             self.battle_has_started = False
             self._reset_entry_gate_state()
+            self._reset_bypass_state()
             self.no_box_start_time = 0.0
             self.latest_advice_text = ""
             self.latest_auto_action_text = ""
             self.my_slot_map.clear()
             self.last_turn_key = None
             self._decision_ready_ts = 0.0
+            self.latest_onmyoji_spatial = None
+            self._cached_onmyoji_profile = None
             self.user_closed = False
         self.auto_executor.stop_immediately()
         self.presenter.destroy_all(self.root_window)
@@ -540,6 +616,7 @@ class AITacticalManager:
             self.action_bar_detector.reset()
             self.parser.reset_baseline()
             self.turn_detector.reset_cache()
+            self.auto_mode_detector.reset()
 
         if not self.is_active_session:
             self._wait_for_ai_reasoning_idle(timeout_sec=2.0)
@@ -737,24 +814,41 @@ class AITacticalManager:
         if is_my_turn:
             with self.models.yolo_lock:
                 res_slot, matched_name, match_score = self.action_bar_detector.identify_active_turn(
-                    screen_color
+                    screen_color,
+                    allow_onmyoji_learning=(self.turn_detector.locked_skill_mode == 3),
                 )
                 tpl_count = len(self.action_bar_detector.prep_templates)
             if res_slot:
                 active_slot = res_slot
-                with self._state_lock:
-                    active_shiki = self.my_slot_map.get(active_slot, matched_name)
+                if res_slot == ONMYOJI_SLOT:
+                    active_shiki = matched_name
+                else:
+                    with self._state_lock:
+                        active_shiki = self.my_slot_map.get(active_slot, matched_name)
 
         current_turn_key = (is_my_turn, active_slot)
         turn_key_changed = False
+        prev_was_my_turn = False
+        prev_active_slot: str | None = None
         with self._state_lock:
             if current_turn_key != self.last_turn_key:
+                prev_was_my_turn = bool(self.last_turn_key[0]) if self.last_turn_key else False
+                prev_active_slot = self.last_turn_key[1] if self.last_turn_key else None
                 turn_key_changed = True
                 self.last_turn_key = current_turn_key
                 self.latest_advice_text = ""
                 self.last_llm_time = 0.0
                 if is_my_turn:
-                    if active_slot:
+                    if prev_was_my_turn and self._bypass_state == "IDLE":
+                        if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
+                            self._consecutive_bypass_turns = 0
+                        self._bypass_count_this_turn = 0
+                        self._had_normal_attempt_this_turn = False
+                    if active_slot == ONMYOJI_SLOT:
+                        logger.info(
+                            f"🧙 [ActionBar] 識別為第 6 單位陰陽師回合 (相似度={match_score:.3f})"
+                        )
+                    elif active_slot:
                         logger.info(
                             f"🎯 [ActionBar] 行動條頭像比對成功：當前行動式神 = [{active_slot}] {active_shiki} "
                             f"(相似度={match_score:.3f})"
@@ -769,12 +863,36 @@ class AITacticalManager:
                     self._decision_ready_ts = current_time
                 else:
                     self._decision_ready_ts = 0.0
-                    self.latest_auto_action_text = ""
+                    if self._bypass_state == "IDLE":
+                        self.latest_auto_action_text = ""
 
         # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
-        if turn_key_changed and is_my_turn:
+        if turn_key_changed and is_my_turn and prev_was_my_turn and prev_active_slot is not None:
             self.turn_detector.invalidate_skill_mode()
             skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
+
+        override_skill_details: dict[str, Any] | None = None
+        override_suggested_skill: str | None = None
+        if is_my_turn and active_slot == ONMYOJI_SLOT:
+            active_prof = self._cached_onmyoji_profile
+            if active_prof is None:
+                detected_prof = self.onmyoji_badge_detector.detect_profile(
+                    screen_color, turn_detector=self.turn_detector
+                )
+                if detected_prof.badges:
+                    self._cached_onmyoji_profile = detected_prof
+                    logger.info(
+                        f"🧙 [Onmyoji] 首回合技能標籤識別完成：主角={detected_prof.inferred_onmyoji}, "
+                        f"標籤={detected_prof.badges}, 主力技能={detected_prof.suggested_skill}"
+                    )
+                active_prof = detected_prof
+            else:
+                logger.debug(
+                    f"[Onmyoji] Using cached skill profile: {active_prof.inferred_onmyoji} {active_prof.badges}"
+                )
+            active_shiki = active_prof.inferred_onmyoji
+            override_skill_details = dict(active_prof.skill_details)
+            override_suggested_skill = active_prof.suggested_skill
 
         assert self.context_builder is not None
         payload = self.context_builder.build_payload(
@@ -785,6 +903,8 @@ class AITacticalManager:
             locked_target_slot=None,
             active_slot=active_slot,
             active_shiki_name=active_shiki,
+            override_skill_details=override_skill_details,
+            override_suggested_skill=override_suggested_skill,
         )
 
         rec_slot = payload.get("recommended_target_slot")
@@ -805,12 +925,207 @@ class AITacticalManager:
             target_is_enemy=target_is_enemy,
         )
 
+    def _set_auto_status_message(self, message: str) -> None:
+        """Records Red Mode status message and pushes it to the primary status bar."""
+        with self._state_lock:
+            self.latest_auto_action_text = message
+        if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+            self.mode_controller.update_status_text(message)
+
+    def _begin_manual_to_auto_bypass(
+        self,
+        hwnd: int,
+        screen_color: np.ndarray,
+        screen_w: int,
+        screen_h: int,
+        frame_crop: Any,
+        current_time: float,
+    ) -> str:
+        """Inspects bottom-left Manual/Auto button on stall and initiates Manual->Auto->Manual recovery.
+
+        Returns `"claimed"` if bypass took control (suppress skill clicks), or `"hidden"` if the
+        bottom-left button is not visible on screen (allowing normal retries/circuit-breaker).
+        """
+        det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+        if det.button_center_norm is not None:
+            self._bypass_btn_norm = det.button_center_norm
+
+        if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
+            return "hidden"
+
+        if self._consecutive_bypass_turns >= self.MAX_CONSECUTIVE_BYPASSES:
+            reason_msg = (
+                f"連續 {self.MAX_CONSECUTIVE_BYPASSES} 回合自動繞過仍卡頓，"
+                "疑似客戶端/網路異常，已安全退回黃色模式"
+            )
+            logger.warning(f"🛑 [AutoBypass] {reason_msg}")
+            self._handle_emergency_stop(reason_msg)
+            return "claimed"
+
+        with self.models.yolo_lock:
+            self._bypass_pre_avatar = self.action_bar_detector.extract_active_avatar_crop(screen_color)
+
+        self._bypass_count_this_turn += 1
+        self._consecutive_bypass_turns += 1
+        self._bypass_saw_hidden = False
+        self._bypass_turn_advanced = False
+
+        if det.state == AutoModeState.AUTO or det.has_auto_bar:
+            self._bypass_state = "WAITING_ADVANCE"
+            self._bypass_started_ts = current_time
+            self._set_auto_status_message("🔄 [紅色全自動] 偵測遊戲處於「自動」，等待推進後切回手動...")
+            return "claimed"
+
+        bx, by = self._bypass_btn_norm
+        clicked = self.auto_executor.click_normalized_point(
+            hwnd, bx, by, screen_w, screen_h, crop=frame_crop
+        )
+        if not clicked:
+            self._bypass_count_this_turn = max(0, self._bypass_count_this_turn - 1)
+            self._consecutive_bypass_turns = max(0, self._consecutive_bypass_turns - 1)
+            return "hidden"
+
+        self._bypass_state = "TRIGGERING"
+        self._bypass_trigger_attempts = 1
+        self._bypass_last_click_ts = current_time
+        self._set_auto_status_message("🔄 [紅色全自動] 回合操作卡頓，切換「自動」繞過本回合...")
+        return "claimed"
+
+    def _step_red_mode_auto_bypass(
+        self,
+        hwnd: int,
+        screen_color: np.ndarray,
+        screen_w: int,
+        screen_h: int,
+        frame_crop: Any,
+        is_my_turn: bool,
+        current_time: float,
+    ) -> bool:
+        """Advances the non-blocking Manual->Auto->Manual bypass state machine.
+
+        Returns True when bypass owns this frame and normal skill/target clicking MUST be suppressed.
+        """
+        if self._bypass_state == "IDLE":
+            if not is_my_turn:
+                if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
+                    self._consecutive_bypass_turns = 0
+                self._bypass_count_this_turn = 0
+                self._had_normal_attempt_this_turn = False
+            return False
+
+        if self._bypass_state == "TRIGGERING":
+            if (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC:
+                return True
+            det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+            if det.button_center_norm is not None:
+                self._bypass_btn_norm = det.button_center_norm
+            if det.state == AutoModeState.AUTO or det.has_auto_bar:
+                self._bypass_state = "WAITING_ADVANCE"
+                self._bypass_started_ts = current_time
+                return True
+            if det.state == AutoModeState.MANUAL and self._bypass_trigger_attempts < 2:
+                bx, by = self._bypass_btn_norm
+                self.auto_executor.click_normalized_point(
+                    hwnd, bx, by, screen_w, screen_h, crop=frame_crop
+                )
+                self._bypass_trigger_attempts += 1
+                self._bypass_last_click_ts = current_time
+                return True
+            self._bypass_state = "IDLE"
+            return False
+
+        if self._bypass_state == "WAITING_ADVANCE":
+            det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+            if det.button_center_norm is not None:
+                self._bypass_btn_norm = det.button_center_norm
+            if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
+                self._bypass_saw_hidden = True
+
+            dwell = current_time - self._bypass_started_ts
+            avatar_changed = False
+            if self._bypass_pre_avatar is not None:
+                with self.models.yolo_lock:
+                    live_av = self.action_bar_detector.extract_active_avatar_crop(screen_color)
+                    if live_av is not None:
+                        _, std_av = cv2.meanStdDev(live_av)
+                        if float(np.mean(std_av)) < 10.0:
+                            avatar_changed = True
+                        else:
+                            sim = self.action_bar_detector.compute_avatar_similarity(
+                                self._bypass_pre_avatar, live_av
+                            )
+                            avatar_changed = sim < self.BYPASS_AVATAR_ADVANCE_THRESH
+
+            if avatar_changed or self._bypass_saw_hidden or not is_my_turn:
+                self._bypass_turn_advanced = True
+
+            if dwell >= self.BYPASS_MIN_DWELL_SEC and (
+                avatar_changed
+                or self._bypass_saw_hidden
+                or (det.state == AutoModeState.MANUAL and not det.has_auto_bar)
+                or dwell >= self.BYPASS_MAX_DWELL_SEC
+            ):
+                self._bypass_state = "RESTORING"
+                self._bypass_restore_started_ts = current_time
+                self._bypass_restore_attempts = 0
+                self._bypass_last_click_ts = 0.0
+            return True
+
+        if self._bypass_state == "RESTORING":
+            if (
+                self._bypass_restore_attempts >= 1
+                and (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC
+            ):
+                return True
+
+            det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+            if det.button_center_norm is not None:
+                self._bypass_btn_norm = det.button_center_norm
+
+            if det.state == AutoModeState.MANUAL and not det.has_auto_bar:
+                self._bypass_state = "IDLE"
+                self.turn_detector.invalidate_skill_mode()
+                if self._bypass_turn_advanced:
+                    self.auto_executor.observe_turn_state(False)
+                    self._bypass_count_this_turn = 0
+                    self._had_normal_attempt_this_turn = False
+                restore_msg = "🔄 [紅色全自動] 已透過「手動→自動→手動」繞過卡死回合，恢復助手接管"
+                logger.info(restore_msg)
+                self._set_auto_status_message(restore_msg)
+                return True
+
+            if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
+                if (current_time - self._bypass_restore_started_ts) >= self.BYPASS_RESTORE_WAIT_MAX_SEC:
+                    self._bypass_state = "IDLE"
+                    self.auto_executor.observe_turn_state(False)
+                    self.turn_detector.invalidate_skill_mode()
+                return True
+
+            if self._bypass_restore_attempts < 2:
+                bx, by = self._bypass_btn_norm
+                self.auto_executor.click_normalized_point(
+                    hwnd, bx, by, screen_w, screen_h, crop=frame_crop
+                )
+                self._bypass_restore_attempts += 1
+                self._bypass_last_click_ts = current_time
+                return True
+
+            self._bypass_state = "IDLE"
+            err_msg = "自動模式切回手動失敗，已安全退回黃色模式"
+            logger.warning(f"🛑 [AutoBypass] {err_msg}")
+            self._handle_emergency_stop(err_msg)
+            return True
+
+        self._bypass_state = "IDLE"
+        return False
+
     def _dispatch_reasoning_and_auto_execution(
         self,
         hwnd: int,
         screen_w: int,
         screen_h: int,
         frame_crop: Any,
+        screen_color: np.ndarray,
         my_status: dict[str, dict[str, Any]],
         opp_status: dict[str, dict[str, Any]],
         is_my_turn: bool,
@@ -818,7 +1133,7 @@ class AITacticalManager:
         skill_mapping_snapshot: dict[str, str | None],
         current_time: float,
     ) -> None:
-        """Schedules asynchronous LLM reasoning and executes Red Mode settle/retry/circuit-breaker."""
+        """Schedules asynchronous LLM reasoning and executes Red Mode settle/retry/bypass/circuit-breaker."""
         fallback_msg = str(plan.payload.get("fallback_advice", ""))
         with self._state_lock:
             if not self.latest_advice_text:
@@ -860,10 +1175,17 @@ class AITacticalManager:
 
         if not (
             self.auto_battle_enabled
-            and is_my_turn
             and not self._is_cancelled()
             and not self.auto_executor.emergency_stopped
         ):
+            return
+
+        if self._step_red_mode_auto_bypass(
+            hwnd, screen_color, screen_w, screen_h, frame_crop, is_my_turn, current_time
+        ):
+            return
+
+        if not is_my_turn:
             return
 
         attempts_done = self.auto_executor.attempts_in_current_turn
@@ -878,6 +1200,31 @@ class AITacticalManager:
             with self._state_lock:
                 self.latest_auto_action_text = wait_msg
         elif self.auto_executor.can_execute_this_turn(now=current_time):
+            if (
+                attempts_done == self.BYPASS_TRIGGER_ATTEMPTS
+                and self._bypass_count_this_turn < self.MAX_BYPASS_PER_TURN
+            ):
+                outcome = self._begin_manual_to_auto_bypass(
+                    hwnd, screen_color, screen_w, screen_h, frame_crop, current_time
+                )
+                if outcome == "claimed":
+                    return
+
+            if attempts_done == 2 and self._bypass_count_this_turn == 0:
+                det_auto = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+                if det_auto.state == AutoModeState.AUTO or det_auto.has_auto_bar:
+                    if det_auto.button_center_norm is not None:
+                        self._bypass_btn_norm = det_auto.button_center_norm
+                    self._bypass_state = "RESTORING"
+                    self._bypass_restore_started_ts = current_time
+                    self._bypass_restore_attempts = 0
+                    self._bypass_last_click_ts = 0.0
+                    self._bypass_turn_advanced = False
+                    self._step_red_mode_auto_bypass(
+                        hwnd, screen_color, screen_w, screen_h, frame_crop, is_my_turn, current_time
+                    )
+                    return
+
             if attempts_done > self.MAX_TURN_RETRIES:
                 reason_msg = (
                     f"單回合連續重試達上限 ({self.MAX_TURN_RETRIES} 次)，"
@@ -886,6 +1233,7 @@ class AITacticalManager:
                 logger.warning(f"🛑 [AutoExecutor] {reason_msg}")
                 self._handle_emergency_stop(reason_msg)
             else:
+                self._had_normal_attempt_this_turn = True
                 repo_ref = self.repository
                 priority_fn: Any = (
                     (lambda name, r=repo_ref: int(r.get_tag_info(name).get("priority", 99)))
@@ -914,10 +1262,7 @@ class AITacticalManager:
                         priority_fn=priority_fn,
                     )
                     if action_msg:
-                        with self._state_lock:
-                            self.latest_auto_action_text = action_msg
-                        if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
-                            self.mode_controller.update_status_text(action_msg)
+                        self._set_auto_status_message(action_msg)
                 except Exception as exec_err:
                     logger.warning(
                         f"⚠️ [AutoExecutor] 回合執行異常 (已隔離恢復): {exec_err}", exc_info=True
@@ -1009,6 +1354,19 @@ class AITacticalManager:
                     break
 
                 boxes_data = self._extract_yolo_boxes(results)
+                filtered_boxes, det_ally_onm, det_opp_onm = separate_backrow_onmyoji_boxes(
+                    boxes_data,
+                    screen_w,
+                    screen_h,
+                    ally_slot2_ref=(
+                        self.parser.smooth_pos_my.get("Slot 2")
+                        or self.parser.baseline_my.get("Slot 2")
+                    ),
+                    opp_slot2_ref=(
+                        self.parser.smooth_pos_opp.get("Slot 2")
+                        or self.parser.baseline_opp.get("Slot 2")
+                    ),
+                )
                 current_time = time.time()
 
                 # Brief fade-out guard ONLY right after 5th pick so Ban/Pick card exit doesn't flash early
@@ -1022,7 +1380,9 @@ class AITacticalManager:
                     self._wake_event.clear()
                     continue
 
-                raw_opp_pts, raw_my_pts = self._extract_valid_combat_points(boxes_data, screen_w, screen_h)
+                raw_opp_pts, raw_my_pts = self._extract_valid_combat_points(
+                    filtered_boxes, screen_w, screen_h
+                )
                 gate_action = self._handle_battle_entry_and_calibration(
                     root_window, hwnd, raw_opp_pts, raw_my_pts, screen_w, screen_h,
                     is_my_turn, current_time, from_five_picks_lock,
@@ -1036,7 +1396,7 @@ class AITacticalManager:
                 self._last_my_turn_flag = bool(is_my_turn)
 
                 my_status, opp_status = self.parser.parse_frame(
-                    cur_my_draft, cur_opp_draft, boxes_data, screen_w, screen_height=screen_h
+                    cur_my_draft, cur_opp_draft, filtered_boxes, screen_w, screen_height=screen_h
                 )
                 if self.has_calibrated_on_my_turn:
                     reset_opp, reset_my = self._self_heal_partial_camp_drift(
@@ -1046,8 +1406,17 @@ class AITacticalManager:
                     )
                     if reset_opp or reset_my:
                         my_status, opp_status = self.parser.parse_frame(
-                            cur_my_draft, cur_opp_draft, boxes_data, screen_w, screen_height=screen_h
+                            cur_my_draft, cur_opp_draft, filtered_boxes, screen_w, screen_height=screen_h
                         )
+
+                self.latest_onmyoji_spatial = estimate_onmyoji_positions(
+                    my_status,
+                    opp_status,
+                    screen_w,
+                    screen_h,
+                    detected_ally_box=det_ally_onm,
+                    detected_opp_box=det_opp_onm,
+                )
 
                 my_alive_count = sum(1 for info in my_status.values() if info.get("alive", False))
                 opp_alive_count = sum(1 for info in opp_status.values() if info.get("alive", False))
@@ -1077,7 +1446,8 @@ class AITacticalManager:
                 plan = self._sync_turn_and_resolve_action(
                     screen_color, seq, my_status, opp_status, is_my_turn, skill_states, current_time
                 )
-                self.auto_executor.observe_turn_state(is_my_turn)
+                if self._bypass_state == "IDLE":
+                    self.auto_executor.observe_turn_state(is_my_turn)
                 skill_mapping_snapshot = dict(
                     self.turn_detector.get_skill_mapping(screen_color, frame_seq=seq)
                 )
@@ -1101,10 +1471,10 @@ class AITacticalManager:
                         is_cancelled_fn=self._is_cancelled,
                     )
 
-                if total_alive >= 1 or is_my_turn:
+                if total_alive >= 1 or is_my_turn or self._bypass_state != "IDLE":
                     self.no_box_start_time = 0.0
                     self._dispatch_reasoning_and_auto_execution(
-                        hwnd, screen_w, screen_h, frame.crop, my_status, opp_status,
+                        hwnd, screen_w, screen_h, frame.crop, screen_color, my_status, opp_status,
                         is_my_turn, plan, skill_mapping_snapshot, current_time,
                     )
                 else:
@@ -1116,7 +1486,11 @@ class AITacticalManager:
                         break
 
                 self._schedule_combined_advice_text(root_window)
-                poll_sec = self.POLL_MY_TURN if is_my_turn else self.POLL_OPP_TURN
+                poll_sec = (
+                    self.POLL_MY_TURN
+                    if (is_my_turn or self._bypass_state != "IDLE")
+                    else self.POLL_OPP_TURN
+                )
                 self._wake_event.wait(timeout=poll_sec)
                 self._wake_event.clear()
 
@@ -1151,6 +1525,7 @@ class AITacticalManager:
 
             self.battle_has_started = False
             self._reset_entry_gate_state()
+            self._reset_bypass_state()
             self.no_box_start_time = 0.0
 
             with self._state_lock:
@@ -1159,6 +1534,8 @@ class AITacticalManager:
                 self.my_slot_map.clear()
                 self.last_turn_key = None
                 self._decision_ready_ts = 0.0
+                self.latest_onmyoji_spatial = None
+                self._cached_onmyoji_profile = None
 
             if self.auto_battle_enabled:
                 self.auto_executor.reset_for_match()

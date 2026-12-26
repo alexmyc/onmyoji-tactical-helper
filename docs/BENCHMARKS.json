@@ -12,11 +12,11 @@
     "xmind_counter_tree_scoring": {
       "iterations": 1000,
       "runs": 5,
-      "p50_ms": 0.0576,
-      "p95_ms": 0.0598,
-      "p99_ms": 0.0633,
-      "mean_ms": 0.058,
-      "p99_stdev_ms": 0.0154
+      "p50_ms": 0.0573,
+      "p95_ms": 0.0596,
+      "p99_ms": 0.0687,
+      "mean_ms": 0.0575,
+      "p99_stdev_ms": 0.0171
     },
     "shikigami_repo_lru_lookup": {
       "iterations": 2000,
@@ -30,86 +30,165 @@
     "noisy_2d_affine_spatial_tracker": {
       "iterations": 500,
       "runs": 5,
-      "p50_ms": 0.2424,
-      "p95_ms": 0.2663,
-      "p99_ms": 0.3487,
-      "mean_ms": 0.244,
-      "p99_stdev_ms": 0.0736
+      "p50_ms": 0.2339,
+      "p95_ms": 0.2605,
+      "p99_ms": 0.2798,
+      "mean_ms": 0.2345,
+      "p99_stdev_ms": 0.0049
     },
     "mixed_dpi_coordinate_projection": {
       "iterations": 2000,
       "runs": 5,
-      "p50_ms": 0.0028,
-      "p95_ms": 0.0029,
-      "p99_ms": 0.0033,
-      "mean_ms": 0.0028,
+      "p50_ms": 0.0027,
+      "p95_ms": 0.0028,
+      "p99_ms": 0.0032,
+      "mean_ms": 0.0027,
       "p99_stdev_ms": 0.0001
     },
     "draft_roi_motion_diff_gate": {
       "iterations": 1000,
       "runs": 5,
-      "p50_ms": 0.4234,
-      "p95_ms": 0.4314,
-      "p99_ms": 0.4535,
-      "mean_ms": 0.4237,
-      "p99_stdev_ms": 0.0141
+      "p50_ms": 0.4146,
+      "p95_ms": 0.4246,
+      "p99_ms": 0.4336,
+      "mean_ms": 0.4138,
+      "p99_stdev_ms": 0.0129
     },
     "turn_detector_sobel_hsv_full_pass": {
       "iterations": 150,
       "runs": 5,
-      "p50_ms": 1.7856,
-      "p95_ms": 1.9704,
-      "p99_ms": 2.3968,
-      "mean_ms": 1.8207,
-      "p99_stdev_ms": 0.2538
+      "p50_ms": 1.7861,
+      "p95_ms": 1.9174,
+      "p99_ms": 1.9657,
+      "mean_ms": 1.7966,
+      "p99_stdev_ms": 0.015
     },
     "e2e_synthetic_frame_to_hud": {
       "iterations": 150,
       "runs": 5,
-      "p50_ms": 2.2202,
-      "p95_ms": 2.6022,
-      "p99_ms": 3.045,
-      "mean_ms": 2.271,
-      "p99_stdev_ms": 0.1074
+      "p50_ms": 2.1591,
+      "p95_ms": 2.3013,
+      "p99_ms": 2.3954,
+      "mean_ms": 2.1773,
+      "p99_stdev_ms": 0.8034
     }
   },
   "idle_polling_cpu": {
     "poll_interval_sec": 1.2,
     "polls_executed": 3,
-    "wall_seconds": 3.605,
+    "wall_seconds": 3.603,
     "cpu_cores": 16,
-    "process_cpu_pct_single_core": 0.4334,
-    "host_cpu_pct_normalized": 0.0271
+    "process_cpu_pct_single_core": 0.0,
+    "host_cpu_pct_normalized": 0.0
   },
   "llm_memory_lifecycle": {
     "status": "measured",
     "model_file": "gemma-4-E2B-it-Q4_K_M.gguf",
     "model_size_gb": 2.89,
     "baseline_working_set_mb": 2.5,
-    "baseline_private_commit_mb": 943.9,
+    "baseline_private_commit_mb": 943.2,
     "cycles": [
       {
         "cycle": 1,
-        "load_seconds": 4.623,
-        "unload_seconds": 0.559,
-        "loaded_working_set_mb": 1661.6,
-        "unloaded_working_set_mb": 2.2,
-        "reclaimed_working_set_mb": 1659.4,
-        "loaded_private_commit_mb": 3753.5,
-        "unloaded_private_commit_mb": 1007.2,
+        "load_seconds": 2.514,
+        "unload_seconds": 0.514,
+        "loaded_working_set_mb": 1661.4,
+        "unloaded_working_set_mb": 2.1,
+        "reclaimed_working_set_mb": 1659.3,
+        "loaded_private_commit_mb": 3754.3,
+        "unloaded_private_commit_mb": 1008.0,
         "reclaimed_private_commit_mb": 2746.3
       },
       {
         "cycle": 2,
-        "load_seconds": 2.459,
-        "unload_seconds": 0.554,
-        "loaded_working_set_mb": 1583.6,
-        "unloaded_working_set_mb": 2.1,
-        "reclaimed_working_set_mb": 1581.5,
-        "loaded_private_commit_mb": 3755.5,
-        "unloaded_private_commit_mb": 1009.4,
-        "reclaimed_private_commit_mb": 2746.1
+        "load_seconds": 2.109,
+        "unload_seconds": 0.496,
+        "loaded_working_set_mb": 1578.0,
+        "unloaded_working_set_mb": 2.0,
+        "reclaimed_working_set_mb": 1576.0,
+        "loaded_private_commit_mb": 3755.4,
+        "unloaded_private_commit_mb": 1009.1,
+        "reclaimed_private_commit_mb": 2746.3
       }
     ]
+  },
+  "real_youtube_stress_validation": {
+    "methodology": "Dry-run Yellow Mode observation on real 1080p YouTube PvP frame streams (0 desktop clicks)",
+    "hardware": {
+      "device_name": "NVIDIA GeForce RTX 3080 Laptop GPU",
+      "cuda_available": true,
+      "cpu_logical_cores": 16
+    },
+    "multi_match_stress": {
+      "cycles": 3,
+      "consecutive_matches": 9,
+      "unique_battle_frames_eval": 105,
+      "total_frame_passes": 210,
+      "wall_seconds": 39.85,
+      "stale_epoch_rejections_passed": "9/9",
+      "live_epoch_unloads_passed": "9/9",
+      "cycle1_peak_rss_mb": 2895.36,
+      "cycle1_unloaded_rss_mb": 139.02,
+      "cycle1_reclaimed_rss_mb": 2756.34,
+      "post_unload_rss_range_mb": [
+        139.02,
+        139.5
+      ],
+      "post_unload_drift_mb": 0.3,
+      "projected_4fps_host_cpu_pct_range": [
+        0.41,
+        0.66
+      ],
+      "burst_all_cores_cpu_pct_range": [
+        5.9,
+        6.85
+      ],
+      "opp_5of5_or_grace_rate_pct": 100.0,
+      "match1_backrow_onmyoji_stripped_per_cycle": 7,
+      "latencies_ms": {
+        "turn_detector": {
+          "p50": 1.72,
+          "p95": 3.79,
+          "p99": 4.36
+        },
+        "yolo_best_pt": {
+          "p50": 10.57,
+          "p95": 71.24,
+          "p99": 83.1
+        },
+        "onmyoji_spatial_addon": {
+          "p50": 0.05,
+          "p95": 0.07,
+          "p99": 0.07
+        },
+        "spatial_tracker": {
+          "p50": 0.36,
+          "p95": 0.5,
+          "p99": 0.59
+        },
+        "action_bar": {
+          "p50": 0.0,
+          "p95": 2.6,
+          "p99": 3.0
+        },
+        "total_frame_e2e": {
+          "p50": 13.13,
+          "p95": 75.18,
+          "p99": 85.97
+        }
+      }
+    },
+    "real_frame_feature_e2e": {
+      "tw_draft_warmup_ms": 861.79,
+      "tw_draft_ocr_p50_ms": 341.72,
+      "tw_draft_4_2s_pick3_stutter_parity": true,
+      "yellow_mode_zero_hud_verified": true,
+      "onmyoji_6protagonist_matrix_passed": "13/13",
+      "auto_mode_taskb_accuracy": "13 / 13",
+      "auto_mode_taskb_warm_p50_ms": 106.94,
+      "hiromasa_1080p60_manual_accuracy": "5/5",
+      "hiromasa_1080p60_my_turn_accuracy": "5/5",
+      "combined_real_frame_auto_mode_accuracy": "18/18"
+    }
   }
 }

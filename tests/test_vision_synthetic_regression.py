@@ -837,3 +837,39 @@ def test_p1_turn_grace_skill_retention_world_marquee_and_centered_settlement(
     assert ran_settle is True
     assert any(r[1] == "勝利" for r in ocr_settle)
 
+
+def test_draft_ocr_warmup_and_stutter_expanded_vote_window() -> None:
+    """Verifies `DraftOcrScanner.warmup()` runs cleanly without dirtying vote/motion caches,
+    and lag-resilient voting confirms a pending Pick 3 token across a 3.6s first-match stutter."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+    seen_shapes: list[tuple[int, int]] = []
+
+    def _spy_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        ih, iw = img.shape[:2]
+        seen_shapes.append((iw, ih))
+        if (iw, ih) == (960, 416):
+            return ([], None)
+        return (
+            [
+                ([[iw * 0.65, ih * 0.4], [iw * 0.78, ih * 0.4], [iw * 0.78, ih * 0.55], [iw * 0.65, ih * 0.55]], "須佐之男", 0.34),
+            ],
+            None,
+        )
+
+    scanner = DraftOcrScanner(ocr_callable=_spy_ocr, known_tokens=repo.known_ocr_tokens)
+    assert scanner.warmup() is True
+    assert scanner.warmup() is True  # Idempotent second call
+    assert seen_shapes == [(960, 416)]
+    assert scanner.prev_opp_small_blur is None
+    assert scanner.last_ocr_time == 0.0
+    assert scanner._token_votes == {}
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    opp1, _, _ = scanner.scan_draft_rois(frame, None, True, True, False, now=10.0)
+    assert opp1 == []  # 0.34 held (1/2)
+
+    # Simulate a 3.6s stutter (> base 3.0s vote window): gap-expanded vote window MUST rescue Pick 3!
+    opp2, _, _ = scanner.scan_draft_rois(frame, None, True, True, False, now=13.6)
+    assert [r[1] for r in opp2] == ["須佐之男"]
+

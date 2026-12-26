@@ -253,10 +253,15 @@ class DraftStateMachine:
         my_ban: str,
         now_ts: float,
         max_len: int,
+        spatial_following_shorts: set[str] | None = None,
     ) -> str:
-        """Upgrades a recently clipped pick in-place or appends a new unique pick.
+        """Upgrades a recently clipped pick in-place or inserts/appends a new unique pick.
 
-        Returns `"upgraded"`, `"appended"`, or `""` (ignored).
+        When `spatial_following_shorts` is supplied (cards already to the downstream side of `hit`
+        on the current board), a newly caught-up Pick 3 inserts strictly ahead of an already-recorded
+        Pick 4 instead of appending out of order.
+
+        Returns `"upgraded"`, `"appended"`, `"inserted"`, or `""` (ignored).
         """
         short_name = hit.short_name
         if (
@@ -293,6 +298,12 @@ class DraftStateMachine:
                     return ""
 
         if len(draft) < max_len:
+            if spatial_following_shorts:
+                for idx, existing_short in enumerate(draft):
+                    if existing_short in spatial_following_shorts:
+                        draft.insert(idx, short_name)
+                        pick_meta.insert(idx, (now_ts, new_key))
+                        return "inserted"
             draft.append(short_name)
             pick_meta.append((now_ts, new_key))
             return "appended"
@@ -320,6 +331,57 @@ class DraftStateMachine:
         indexed.sort(key=lambda pair: -int(pair[1] // 20))
         return [item for item, _ in indexed]
 
+    @staticmethod
+    def _sort_opp_ocr_left_to_right(ocr_opp: Sequence[Any]) -> list[Any]:
+        """Orders opponent draft OCR items left-to-right (`Slot 1` -> `Slot 5`) when geometry varies."""
+        items = list(ocr_opp)
+        if len(items) < 2:
+            return items
+        cxs: list[float] = []
+        valid_coords = True
+        for item in items:
+            try:
+                poly = item[0]
+                xs = [float(pt[0]) for pt in poly]
+                cxs.append((min(xs) + max(xs)) * 0.5)
+            except (TypeError, ValueError, IndexError):
+                valid_coords = False
+                break
+        if not valid_coords or len({int(cx // 20) for cx in cxs}) <= 1:
+            return items
+        indexed = list(zip(items, cxs, strict=True))
+        indexed.sort(key=lambda pair: int(pair[1] // 20))
+        return [item for item, _ in indexed]
+
+    @staticmethod
+    def _extract_ordered_hit_cxs(
+        ordered_ocr: Sequence[Any],
+        hits: Sequence[DraftMatchHit],
+        matcher: ShikigamiDraftMatcher,
+    ) -> dict[str, float]:
+        """Maps matched `short_name -> cx` when OCR boxes span multiple horizontal columns."""
+        if len(ordered_ocr) < 2 or len(hits) < 2:
+            return {}
+        cxs: list[float] = []
+        for item in ordered_ocr:
+            try:
+                poly = item[0]
+                xs = [float(pt[0]) for pt in poly]
+                cxs.append((min(xs) + max(xs)) * 0.5)
+            except (TypeError, ValueError, IndexError):
+                return {}
+        if len({int(cx // 20) for cx in cxs}) <= 1:
+            return {}
+
+        short_to_cx: dict[str, float] = {}
+        target_shorts = {h.short_name for h in hits}
+        for item, cx in zip(ordered_ocr, cxs, strict=True):
+            txt = str(item[1]) if len(item) >= 2 else ""
+            hit = matcher.match_text(txt, strip_ban_ui=True)
+            if hit is not None and hit.short_name in target_shorts:
+                short_to_cx.setdefault(hit.short_name, cx)
+        return short_to_cx if len(short_to_cx) >= 2 else {}
+
     def step(
         self,
         ocr_opp: Sequence[Any],
@@ -337,8 +399,9 @@ class DraftStateMachine:
 
         matcher = self._get_matcher(sorted_full_to_short, multi_char_shorts=multi_char_shorts)
 
+        ordered_ocr_opp = self._sort_opp_ocr_left_to_right(ocr_opp)
         ordered_ocr_my = self._sort_ally_ocr_right_to_left(ocr_my)
-        opp_texts = [str(res[1]) for res in ocr_opp] if ocr_opp else []
+        opp_texts = [str(res[1]) for res in ordered_ocr_opp] if ordered_ocr_opp else []
         my_texts = [str(res[1]) for res in ordered_ocr_my] if ordered_ocr_my else []
         full_text_opp = "".join(opp_texts)
         full_text_my = "".join(my_texts)
@@ -583,7 +646,18 @@ class DraftStateMachine:
                 or in_post_pick_ban_phase
             )
             if self.remembered_opp_ban and len(self.opp_draft) <= 5 and not is_explicit_ban_screen:
+                opp_hit_cxs = self._extract_ordered_hit_cxs(ordered_ocr_opp, matched_opp_hits, matcher)
                 for hit in matched_opp_hits:
+                    following_opp = (
+                        {
+                            other.short_name
+                            for other in matched_opp_hits
+                            if other.short_name in opp_hit_cxs
+                            and opp_hit_cxs[other.short_name] >= opp_hit_cxs[hit.short_name] + 20.0
+                        }
+                        if hit.short_name in opp_hit_cxs
+                        else None
+                    )
                     outcome = self._try_upgrade_or_append_pick(
                         hit=hit,
                         draft=self.opp_draft,
@@ -592,6 +666,7 @@ class DraftStateMachine:
                         my_ban=my_ban,
                         now_ts=now_ts,
                         max_len=5,
+                        spatial_following_shorts=following_opp,
                     )
                     if outcome:
                         self.last_draft_change_time = now_ts
@@ -611,10 +686,22 @@ class DraftStateMachine:
                 if (now_ts - self.last_draft_change_time) > self.PARTIAL_DRAFT_TIMEOUT:
                     self.phase = DraftPhase.SLEEP
 
-        # Parse ally picks bounded by revealed opponent pick count (reusing precomputed matched_my_hits if available)
-        if self.remembered_opp_ban and len(self.my_draft) <= len(self.opp_draft):
+        # Parse ally picks bounded by opponent pick count (+1 catch-up allowance if ally flips first)
+        ally_max_len = min(5, len(self.opp_draft) + 1) if self.opp_draft else 0
+        if self.remembered_opp_ban and ally_max_len > 0:
             my_hits_to_apply = matched_my_hits if full_text_opp else self._collect_hits(my_texts, matcher)
+            my_hit_cxs = self._extract_ordered_hit_cxs(ordered_ocr_my, my_hits_to_apply, matcher)
             for hit in my_hits_to_apply:
+                following_my = (
+                    {
+                        other.short_name
+                        for other in my_hits_to_apply
+                        if other.short_name in my_hit_cxs
+                        and my_hit_cxs[other.short_name] <= my_hit_cxs[hit.short_name] - 20.0
+                    }
+                    if hit.short_name in my_hit_cxs
+                    else None
+                )
                 outcome = self._try_upgrade_or_append_pick(
                     hit=hit,
                     draft=self.my_draft,
@@ -622,7 +709,8 @@ class DraftStateMachine:
                     matcher=matcher,
                     my_ban=my_ban,
                     now_ts=now_ts,
-                    max_len=min(5, len(self.opp_draft)),
+                    max_len=ally_max_len,
+                    spatial_following_shorts=following_my,
                 )
                 if outcome:
                     self.last_draft_change_time = now_ts

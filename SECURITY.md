@@ -8,7 +8,8 @@ This document defines the security architecture, credential-isolation controls, 
 
 | Release Track | Version | Security & Dependency Updates |
 | :--- | :---: | :--- |
-| **Gold Master Release** | `v1.0.x` | Supported (`main` branch & `v1.0.0` tag) |
+| **Current Production Showcase** | `v2.0.x` | Active (`main` branch & `v2.0.0` tag) |
+| **Previous Gold Master** | `v1.0.x` | Maintenance snapshots (`v1.0.0` tag) |
 | **Legacy Monolithic Pre-1.0** | `< 1.0.0` | Unsupported (superseded by the 7-layer modular architecture) |
 
 ---
@@ -22,7 +23,7 @@ To enable frictionless technical evaluation without risking accidental exposure 
    - Only the sanitized configuration template ([.env.example](.env.example)), containing empty keys, is tracked in Git.
 2. **Credential-Free Default Packaging & Strict `.env` Allowlist (`build_release.py`)**:
    - Running `python build_release.py` (default non-interactive mode or `--profile eval-sandbox`) bundles `.env.example` only, writes `data/demo_default.flag`, omits UAC elevation, and **never** copies a local `.env` into `dist/OnmyojiHelper_Evaluation_Sandbox/data/` or `OnmyojiHelper_Evaluation_Sandbox_Win64.zip`.
-   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated local profile (`--profile hardened-full | hardened-lite | standard-full`), and `rewrite_packaged_dotenv()` filters entries strictly against an explicit 12-key runtime allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), stripping all unrelated local developer environment variables and comments before writing `data/.env`. An automated post-build audit enforces root layout cleanliness, `.env` allowlist and credential-policy compliance, `34/34` native `.pyd` binaries with `0` `.py` source files on hardened builds, live `OnmyojiHelper.exe --smoke-check` execution, and zero generated log files.
+   - Private cloud configuration is included **only** when the operator explicitly selects an authenticated local profile (`--profile hardened-full | hardened-lite | standard-full`), and `rewrite_packaged_dotenv()` filters entries strictly against an explicit 12-key runtime allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), stripping all unrelated local developer environment variables and comments before writing `data/.env`. An automated post-build audit enforces root layout cleanliness, `.env` allowlist and credential-policy compliance, `37/37` native `.pyd` binaries with `0` `.py` source files on hardened builds, live `OnmyojiHelper.exe --smoke-check` execution, and zero generated log files.
 3. **Frozen Executable Zero-Log Runtime Policy (`infra/logger_setup.py`)**:
    - Packaged frozen `.exe` builds (`getattr(sys, "frozen", False) == True`) disable rotating disk file logging completely by default (`logging.NullHandler` fallback when `sys.stdout is None`), ensuring zero `logs/` directories or `*.log` files are written during evaluation or normal execution.
    - Operators may optionally opt in to diagnostic disk logging by setting `ONMYOJI_ENABLE_FILE_LOG=1` (hardened profiles additionally set `ONMYOJI_LOG_LEVEL=WARNING` in their allowlisted `data/.env` so opt-in logs stay minimal). Source runs write rotating logs to `logs/app_runtime.log` by default unless `ONMYOJI_DISABLE_FILE_LOG=1` is set.
@@ -39,11 +40,12 @@ To enable frictionless technical evaluation without risking accidental exposure 
 1. **Conditional Principle of Least Privilege (Windows UAC / UIPI)**:
    - Offline evaluation (`python run_app.py --demo` and `OnmyojiHelper_Evaluation_Sandbox`), Public Sandbox startups (without `.env`), and automated test suites (`pytest`) run as **standard unprivileged user processes** across Windows and Linux.
    - Windows Administrator elevation (`ShellExecuteW("runas")` / `requireAdministrator` manifest) is requested **exclusively** in live Windows private-track sessions where Windows User Interface Privilege Isolation (UIPI) otherwise blocks `BitBlt` or `SendInput` inspection of an elevated DirectX client.
-2. **Non-Intrusive Window Compositing (`WS_EX_NOACTIVATE`)**:
-   - Yellow Mode (Primary Showcase) applies `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` to floating HUD overlays, guaranteeing zero input injection and zero foreground focus theft.
-3. **Deterministic Fail-Safe & Circuit-Breaker Guardrails (Red Mode Research)**:
-   - **Hardware-Level Emergency Kill-Switch (`< 50 ms`)**: A dedicated daemon thread (`RedModeKillSwitch`) polls `F12` and `ESC` every `50 ms`, immediately halting any pending cursor interpolation and downgrading to passive Yellow Mode.
-   - **Bounded Per-Turn Retry Circuit Breaker (`MAX_TURN_RETRIES = 5`)**: If a turn remains unresolved after `5` consecutive retries (~`7–8s` window, e.g., due to a frozen or disconnected client), `AITacticalManager` automatically trips the circuit breaker, halts input dispatch, and downgrades to Yellow Mode.
+2. **Yellow Mode Zero-HUD / Zero-Input Guarantee & Non-Intrusive Window Compositing**:
+   - **Yellow Mode** runs strictly with **`0` input injection and `0` in-game HUD overlay** (`show_overlay = False`), displaying only the non-activating (`WS_EX_NOACTIVATE`) floating tactical text advisor (`AITacticalUI`). Transitioning from Red to Yellow immediately destroys any active HUD overlay window while preserving tactical advice.
+   - **Red Mode** HUD overlays (`BattleOverlayUI`) apply `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`, preserving mouse pass-through and zero foreground focus theft.
+3. **Deterministic Fail-Safe, Stall Recovery & Circuit-Breaker Guardrails (Red Mode Research)**:
+   - **Hardware-Level Emergency Kill-Switch (`< 50 ms`)**: A dedicated mutex generation-guarded daemon thread (`RedModeKillSwitch`) polls `F12` and `ESC` every `50 ms`, immediately halting any pending cursor interpolation, tearing down the HUD overlay, and downgrading to passive Yellow Mode.
+   - **Bounded Stall Recovery & Per-Turn Retry Circuit Breaker (`MAX_TURN_RETRIES = 5`)**: Before tripping `MAX_TURN_RETRIES = 5`, Red Mode executes a bounded single-attempt `Manual -> Auto -> Manual` bypass at attempt `3` (strictly capped at `MAX_BYPASS_PER_TURN = 1` and `MAX_CONSECUTIVE_BYPASSES = 2`, while suppressing skill clicks whenever the bottom-right 6-portrait `Auto` bar is active). If consecutive stalls persist or retries exceed `5`, `AITacticalManager` halts input dispatch and downgrades safely to Yellow Mode.
    - **Foreground Ownership Verification**: Input dispatch executes only when the target `GA_ROOT` window owns foreground focus, pausing automatically whenever the user switches (`Alt+Tab`) to another application.
 
 ---
@@ -59,5 +61,5 @@ This project is engineered and published **strictly for software engineering res
 If you discover a security issue (such as credential leakage in packaging scripts, unsafe file handling, or privilege-boundary defects):
 
 1. **Do not open a public GitHub Issue** containing exploit details or sensitive paths.
-2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v1.0.0`).
+2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v2.0.0`).
 3. Maintainers aim to acknowledge reports within **72 hours** and publish a verified patch + regression test on `main`.

@@ -38,7 +38,7 @@ MODE_COLORS: dict[str, str] = {
 
 MODE_DESCRIPTIONS: dict[str, str] = {
     OperatingMode.GREEN.value: "綠色模式 (純助手主體)",
-    OperatingMode.YELLOW.value: "黃色模式 (HUD 紅綠圈 + 戰術提示，不點擊)",
+    OperatingMode.YELLOW.value: "黃色模式 (僅 AI 戰術面板，無 HUD、不點擊)",
     OperatingMode.RED.value: "紅色模式 (全自動戰鬥執行 | F12/ESC 緊急煞車)",
 }
 

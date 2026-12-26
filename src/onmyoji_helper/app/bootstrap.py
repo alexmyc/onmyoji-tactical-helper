@@ -97,6 +97,18 @@ def _draft_ocr_worker(
     push_ui(None, [], [], [], [], "正在尋找陰陽師視窗...")
     logger.info("🚀 RapidOCR 背景掃描執行緒已啟動...")
 
+    if sandbox_active_event is None or not sandbox_active_event.is_set():
+        push_ui(None, [], [], [], [], "正在預熱 OCR 視覺引擎...")
+        t_warm_0 = time.perf_counter()
+        try:
+            warm_ok = scanner.warmup()
+            warm_sec = time.perf_counter() - t_warm_0
+            if warm_ok:
+                logger.info(f"⚡ [OCR Warmup] RapidOCR/ONNX 閒置預熱完成 ({warm_sec:.2f}s)，首場不卡頓。")
+        except Exception as warm_err:
+            logger.debug(f"[OCR Warmup] 背景預熱略過: {warm_err}")
+        push_ui(None, [], [], [], [], "正在尋找陰陽師視窗...")
+
     last_window_wh: tuple[int, int] = (0, 0)
     last_synced_draft: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
     logged_capture_fail = False

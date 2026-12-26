@@ -341,3 +341,56 @@ def test_p1_ally_right_to_left_order_empty_sleep_timeout_and_simplified_lobby() 
     assert end_snap.should_reset_battle is True
     assert end_snap.opp_draft == []
 
+
+def test_stutter_recovery_catch_up_simultaneous_and_out_of_order_pick3() -> None:
+    """Simultaneous Pick 3+4 catch-up, out-of-order delayed Pick 3 spatial insertion,
+    and +1 ally catch-up allowance after first-match OCR stutter recovery."""
+
+    def _box(cx: float, cy: float, text: str) -> tuple[list[list[float]], str, float]:
+        return ([[cx - 15.0, cy - 10.0], [cx + 15.0, cy - 10.0], [cx + 15.0, cy + 10.0], [cx - 15.0, cy + 10.0]], text, 0.96)
+
+    # 1. Simultaneous Pick 3 + Pick 4 recovery (OCR returns Pick 4 before Pick 3 vertically)
+    fsm = DraftStateMachine()
+    fsm.step(_tok("禁選封陽君"), [], SORTED_DICT, my_ban="禪", now=10.0)
+    fsm.step([_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前")], [_box(380, 100, "須佐之男"), _box(300, 100, "不知火")], SORTED_DICT, my_ban="禪", now=12.0)
+    assert fsm.opp_draft == ["離", "06"] and fsm.my_draft == ["須", "離"]
+
+    snap_catchup, _ = fsm.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前"), _box(820, 90, "大夜摩天閻魔"), _box(740, 140, "須佐之男")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(140, 90, "鈴鹿御前"), _box(220, 140, "荒骷髏")],
+        SORTED_DICT,
+        my_ban="禪",
+        now=15.0,
+    )
+    assert snap_catchup.opp_draft == ["離", "06", "須", "SP閻"]
+    assert snap_catchup.my_draft == ["須", "離", "骷", "06"]
+
+    # 2. Out-of-order delayed Pick 3 spatial insertion ahead of already-recorded Pick 4
+    fsm2 = DraftStateMachine()
+    fsm2.step(_tok("禁選封陽君"), [], SORTED_DICT, my_ban="禪", now=20.0)
+    fsm2.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前"), _box(820, 100, "大夜摩天閻魔")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(140, 100, "鈴鹿御前")],
+        SORTED_DICT,
+        my_ban="禪",
+        now=22.0,
+    )
+    assert fsm2.opp_draft == ["離", "06", "SP閻"] and fsm2.my_draft == ["須", "離", "06"]
+
+    snap_insert, _ = fsm2.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前"), _box(740, 100, "須佐之男"), _box(820, 100, "大夜摩天閻魔")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(220, 100, "荒骷髏"), _box(140, 100, "鈴鹿御前")],
+        SORTED_DICT,
+        my_ban="禪",
+        now=23.5,
+    )
+    assert snap_insert.opp_draft == ["離", "06", "須", "SP閻"]
+    assert snap_insert.my_draft == ["須", "離", "骷", "06"]
+
+    # 3. Ally Pick 3 (+1 lead) still locks when enemy is at 2 picks, while Ban phase blocks ally picks
+    fsm3 = DraftStateMachine()
+    fsm3.step(_tok("禁選封陽君"), _tok("不知火"), SORTED_DICT, my_ban="禪", now=30.0)
+    assert fsm3.my_draft == []
+    fsm3.step(_tok("不知火", "鈴鹿御前"), _tok("須佐之男", "不知火", "荒骷髏"), SORTED_DICT, my_ban="禪", now=32.0)
+    assert fsm3.opp_draft == ["離", "06"] and fsm3.my_draft == ["須", "離", "骷"]
+

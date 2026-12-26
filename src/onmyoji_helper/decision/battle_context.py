@@ -8,7 +8,7 @@ from collections import Counter
 from typing import Any
 
 from onmyoji_helper.decision.target_selector import TargetSelector
-from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI
+from onmyoji_helper.domain.models import ONMYOJI_SLOT, UNKNOWN_SHIKIGAMI
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.sheets_sync_store import load_cached_tags
 
@@ -55,6 +55,8 @@ class BattleContextBuilder:
         locked_target_slot: str | None = None,
         active_slot: str | None = None,
         active_shiki_name: str | None = None,
+        override_skill_details: dict[str, Any] | None = None,
+        override_suggested_skill: str | None = None,
     ) -> dict[str, Any]:
         """Builds a structured tactical context dictionary for a single battle frame."""
         if skill_states is None:
@@ -71,6 +73,8 @@ class BattleContextBuilder:
             opp_status=opp_status,
             tags_db=self.repo,
             is_my_turn=is_my_turn,
+            override_skill_details=override_skill_details,
+            override_suggested_skill=override_suggested_skill,
         )
 
         target_is_enemy = bool(target_res.get("target_is_enemy", True))
@@ -99,11 +103,12 @@ class BattleContextBuilder:
             else:
                 fallback_msg = f"【敵方回合】等待敵方行動，預計優先壓制 [{target_name}] ({target_res['target_role']})。"
         else:
-            turn_prefix = (
-                f"我方 [{active_slot}] {active_shiki_name} 回合！"
-                if active_slot and active_shiki_name and active_shiki_name != UNKNOWN_SHIKIGAMI
-                else "我方回合！"
-            )
+            if active_slot == ONMYOJI_SLOT:
+                turn_prefix = f"我方 [陰陽師] {active_shiki_name or '陰陽師'} 回合！"
+            elif active_slot and active_shiki_name and active_shiki_name != UNKNOWN_SHIKIGAMI:
+                turn_prefix = f"我方 [{active_slot}] {active_shiki_name} 回合！"
+            else:
+                turn_prefix = "我方回合！"
             if not target_slot:
                 fallback_msg = f"{turn_prefix}建議發動 [{target_res['chosen_skill']}] 作用於 {target_name}。"
             else:
@@ -161,7 +166,11 @@ class BattleContextBuilder:
             "active_shikigami_slot": active_slot,
             "active_shikigami_name": active_shiki_name,
             "active_shikigami_operation": rec_op,
-            "active_shikigami_skills": shiki_info.get("skill_details", {}),
+            "active_shikigami_skills": (
+                override_skill_details
+                if override_skill_details is not None
+                else shiki_info.get("skill_details", {})
+            ),
             "available_skills": skill_states,
             "recommended_skill_order": self._compute_skill_votes(enriched_my_team),
             "my_player_team": enriched_my_team,
