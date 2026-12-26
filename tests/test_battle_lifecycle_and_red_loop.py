@@ -14,9 +14,10 @@ import onmyoji_helper.app.battle_coordinator as coord_mod  # noqa: E402
 from onmyoji_helper.app.battle_coordinator import AITacticalManager  # noqa: E402
 from onmyoji_helper.app.mode_controller import ModeController  # noqa: E402
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor  # noqa: E402
-from onmyoji_helper.domain.models import CaptureFrame, CropOffset  # noqa: E402
+from onmyoji_helper.domain.models import CaptureFrame, CropOffset, LLMAdviceResult  # noqa: E402
 from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle  # noqa: E402
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
+from onmyoji_helper.ui.battle_presenter import BattlePresenter  # noqa: E402
 from onmyoji_helper.vision.action_bar_detector import ActionBarDetector  # noqa: E402
 from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
 
@@ -862,13 +863,10 @@ def test_ten_consecutive_match_cycles_model_load_infer_unload_zero_leak(
             self.llm = _TrackedLlama(len(created_llamas) + 1)
             created_llamas.append(self.llm)
 
-        def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
-            return {
-                "mode": mode,
-                "chosen_skill": payload.get("chosen_skill", "S1"),
-                "target_slot": payload.get("recommended_target_slot"),
-                "advice": f"match#{self.llm.idx}",
-            }
+        def get_tactical_advice(
+            self, payload: dict[str, Any], mode: str = "LLM"
+        ) -> LLMAdviceResult:
+            return LLMAdviceResult(advice=f"match#{self.llm.idx}", mode=mode)
 
         def release(self) -> None:
             if self.llm is not None:
@@ -903,7 +901,8 @@ def test_ten_consecutive_match_cycles_model_load_infer_unload_zero_leak(
         assert mgr.models.has_active_gpu_llm() is True
 
         adv = mgr.models.run_llm_advice({"chosen_skill": "S3", "recommended_target_slot": "Slot 1"})
-        assert adv is not None and adv["advice"] == f"match#{match_idx}"
+        assert isinstance(adv, LLMAdviceResult)
+        assert adv.advice == f"match#{match_idx}"
 
         # Stale epoch from previous match MUST NEVER tear down the active match's models!
         assert mgr.models.unload_all(expected_epoch=prev_epoch) is False
@@ -925,3 +924,90 @@ def test_ten_consecutive_match_cycles_model_load_infer_unload_zero_leak(
     assert len(created_llamas) == 10
     assert len(created_yolos) == 10
     assert all(llama.closed for llama in created_llamas)
+
+
+def test_presenter_overlay_generation_drops_stale_callbacks_and_llm_lock_read() -> None:
+    """Fix #3: `_overlay_generation` prevents stale Red->Yellow queued callbacks from painting onto
+    a newer overlay, and `has_active_gpu_llm()` respects `llm_lock`."""
+    import threading
+
+    from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
+
+    queued: list[Callable[..., Any]] = []
+
+    class _DeferredRoot:
+        def after(self, _ms: int, fn: Callable[..., Any], *args: Any) -> str:
+            queued.append(lambda: fn(*args))
+            return "ok"
+
+    class _SpyOverlay:
+        def __init__(self) -> None:
+            self.draws = 0
+            self.closed = False
+
+        def winfo_exists(self) -> bool:
+            return not self.closed
+
+        def sync_position(self, _hwnd: int) -> None:
+            pass
+
+        def clear(self) -> None:
+            pass
+
+        def update_targets(self, *_args: Any, **_kwargs: Any) -> None:
+            self.draws += 1
+
+        def update_skills(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    root = _DeferredRoot()
+    presenter = BattlePresenter()
+    old_ov = _SpyOverlay()
+    presenter.overlay_ui = old_ov  # type: ignore[assignment]
+    gen0 = presenter._overlay_generation
+
+    presenter.schedule_overlay_frame(
+        root_window=root,  # type: ignore[arg-type]
+        hwnd=111,
+        my_status={},
+        opp_status={},
+        total_alive=0,
+        img_w=1280,
+        img_h=720,
+        is_my_turn=False,
+        target_slot=None,
+        target_is_enemy=True,
+        turn_detector=TurnDetector(),
+        skill_states={"s1": True, "s2": False, "s3": False, "s4": False},
+        skill_mapping={},
+        crop=None,
+        is_cancelled_fn=lambda: False,
+    )
+    # Rapid Red -> Yellow tears down overlay_ui & advances _overlay_generation, then Red -> new overlay
+    presenter.destroy_overlay(root)  # type: ignore[arg-type]
+    new_ov = _SpyOverlay()
+    presenter.overlay_ui = new_ov  # type: ignore[assignment]
+    assert presenter._overlay_generation > gen0
+
+    for cb in list(queued):
+        cb()
+    assert new_ov.draws == 0
+
+    # Verify `has_active_gpu_llm()` blocks cleanly while `llm_lock` is held
+    lifecycle = ModelLifecycleManager()
+    res_holder: list[bool] = []
+    acquired = threading.Event()
+    with lifecycle.llm_lock:
+        t = threading.Thread(
+            target=lambda: (acquired.set(), res_holder.append(lifecycle.has_active_gpu_llm())),
+            daemon=True,
+        )
+        t.start()
+        acquired.wait(timeout=1.0)
+        time.sleep(0.03)
+        assert res_holder == []
+    t.join(timeout=1.0)
+    assert res_holder == [False]

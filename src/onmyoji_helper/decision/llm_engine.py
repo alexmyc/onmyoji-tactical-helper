@@ -11,6 +11,7 @@ import logging
 import os
 from typing import Any
 
+from onmyoji_helper.domain.models import LLMAdviceResult
 from onmyoji_helper.infra.env_loader import get_clean_env
 from onmyoji_helper.infra.paths import get_app_base_dir, resolve_asset_path
 from onmyoji_helper.infra.win32_privilege import trim_process_memory
@@ -199,8 +200,11 @@ class TacticalEngine:
             gc.collect()
             trim_process_memory()
 
-    def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
-        """Generates concise tactical advice via Gemma-4 chat completion or deterministic rules."""
+    def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> LLMAdviceResult:
+        """Generates concise tactical advice via Gemma-4 chat completion or deterministic rules.
+
+        Returns advice-only commentary (`LLMAdviceResult`); never emits executable skill/target overrides.
+        """
         target_slot = payload.get("recommended_target_slot")
         target_name = str(payload.get("recommended_target_name", "敵方單位"))
         target_tag = str(payload.get("recommended_target_tag", "單位"))
@@ -281,17 +285,16 @@ class TacticalEngine:
                 or "target" in clean_advice
                 or "advice" in clean_advice
             )
+            used_fallback = False
             if not clean_advice or is_broken_json or any(kw in clean_advice for kw in junk_keywords):
                 clean_advice = self._build_dynamic_fallback(payload, target_name, target_tag)
+                used_fallback = True
 
-            return {
-                "mode": f"Gemma-4 ({self.device_mode})",
-                "chosen_skill": default_skill,
-                "target_slot": target_slot,
-                "target_name": target_name,
-                "target_tag": target_tag,
-                "advice": clean_advice,
-            }
+            return LLMAdviceResult(
+                advice=clean_advice,
+                mode=f"Gemma-4 ({self.device_mode})",
+                is_fallback=used_fallback,
+            )
         except Exception as exc:
             logger.debug(f"⚠️ [LLM Engine] 推論異常，自動切換規則備援: {exc}")
             return self._rule_based_advice(payload, target_slot, target_name, target_tag)
@@ -345,12 +348,9 @@ class TacticalEngine:
         target_slot: str | None,
         target_name: str,
         target_tag: str,
-    ) -> dict[str, Any]:
-        return {
-            "mode": self.device_mode,
-            "chosen_skill": str(payload.get("chosen_skill", "S1")).upper(),
-            "target_slot": target_slot,
-            "target_name": target_name,
-            "target_tag": target_tag,
-            "advice": self._build_dynamic_fallback(payload, target_name, target_tag),
-        }
+    ) -> LLMAdviceResult:
+        return LLMAdviceResult(
+            advice=self._build_dynamic_fallback(payload, target_name, target_tag),
+            mode=self.device_mode,
+            is_fallback=True,
+        )

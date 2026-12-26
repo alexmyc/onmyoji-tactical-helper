@@ -496,7 +496,7 @@ class DemoSandboxController:
             f"ActionBarDetector Match: [{case['active_slot']}] {actor_bi} (score=0.84 >= 0.15)",
             f"TargetSelector Output: skill={chosen_skill}, scope={scope_en}, is_enemy={target_is_enemy}",
             f"AutoBattleExecutor Plan: {exec_plan}",
-            f"Tactical Engine Tier: {llm_res['mode']} (+ 1.2–1.8s unfinished-turn retry guard)",
+            f"Tactical Engine Tier: {llm_res.mode} (+ 1.2–1.8s unfinished-turn retry guard)",
         ]
         return SandboxStepResult(
             scenario_index=3,

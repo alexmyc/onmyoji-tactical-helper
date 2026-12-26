@@ -22,7 +22,7 @@ from onmyoji_helper.automation.coordinate_mapper import (  # noqa: E402
 )
 from onmyoji_helper.decision.battle_context import BattleContextBuilder  # noqa: E402
 from onmyoji_helper.decision.llm_engine import TacticalEngine  # noqa: E402
-from onmyoji_helper.domain.models import CropOffset  # noqa: E402
+from onmyoji_helper.domain.models import CropOffset, LLMAdviceResult  # noqa: E402
 from onmyoji_helper.domain.public_demo_data import get_public_demo_bundle  # noqa: E402
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
 from onmyoji_helper.infra.capture_engine import crop_black_borders  # noqa: E402
@@ -168,8 +168,10 @@ def test_end_to_end_synthetic_combat_pipeline(monkeypatch: pytest.MonkeyPatch) -
     assert payload["target_is_enemy"] is True
 
     decision = engine.get_tactical_advice(payload, mode="RULE")
-    assert decision["target_slot"] == "Slot 1"
-    assert "閻" in decision["advice"] and "玲" in decision["advice"]
+    assert isinstance(decision, LLMAdviceResult)
+    assert not hasattr(decision, "chosen_skill")
+    assert not hasattr(decision, "target_slot")
+    assert "閻" in decision.advice and "玲" in decision.advice
 
     # 4. BattlePresenter main-thread marshaling
     stub_root = _StubRootWindow()
@@ -196,7 +198,7 @@ def test_end_to_end_synthetic_combat_pipeline(monkeypatch: pytest.MonkeyPatch) -
     )
     presenter.schedule_advice_text(
         root_window=stub_root,  # type: ignore[arg-type]
-        text=decision["advice"],
+        text=decision.advice,
         is_cancelled_fn=lambda: False,
     )
     assert presenter.overlay_ui.synced_hwnd == 99901  # type: ignore[attr-defined]
@@ -324,8 +326,9 @@ def test_golden_16_by_9_synthetic_end_to_end_regression(monkeypatch: pytest.Monk
         active_shiki_name=active_shiki,
     )
     decision = engine.get_tactical_advice(payload, mode="RULE")
-    assert decision["chosen_skill"] == "S3"
-    assert decision["target_slot"] == "Slot 1"
+    assert isinstance(decision, LLMAdviceResult)
+    assert not hasattr(decision, "chosen_skill")
+    assert not hasattr(decision, "target_slot")
 
     clicks: list[tuple[str, int, int]] = []
     executor = AutoBattleExecutor(

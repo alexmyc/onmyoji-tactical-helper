@@ -426,6 +426,11 @@ class AutoBattleExecutor:
                 effective_target_name = picked_name
             target_mapped = self.map_image_to_screen(hwnd, pos[0], pos[1], img_w, img_h, crop=crop)
 
+        is_self_skill = effective_scope == "自己"
+        is_single_target_skill = (not is_aoe_skill) and (not is_self_skill)
+        if is_single_target_skill and target_mapped is None:
+            return False, f"⚠️ [紅色全自動] 單體技能 {effective_skill} 無有效存活目標座標，已中止本次點擊"
+
         attempt_num = self.attempts_in_current_turn
         if attempt_num == 0 and not skip_initial_reaction_sleep:
             reaction_sec = random.uniform(*self.reaction_delay_range)

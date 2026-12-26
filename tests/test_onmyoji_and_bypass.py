@@ -620,3 +620,118 @@ def test_yellow_zero_overlay_red_onmyoji_turn_and_manual_auto_manual_bypass(
     assert plan_kagura_2.active_shiki == "神樂"
     assert badge_calls[0] == 1
 
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Coordinator tests require Win32")
+def test_bypass_restore_pending_timeout_and_manual_interrupt_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix #1: Verifies RESTORING HIDDEN long-animation guard (`pending_auto_restore` + 12s cap)
+    and explicit manual-restore warning on F12 / Yellow / Green interruption during bypass."""
+    pytest.importorskip("win32gui")
+    from onmyoji_helper.app.battle_coordinator import AITacticalManager
+    from onmyoji_helper.app.mode_controller import ModeController
+    from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
+    from onmyoji_helper.domain.models import AutoModeDetection
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
+
+    status_updates: list[str] = []
+    clicks: list[tuple[str, int, int]] = []
+    w, h = 1280, 720
+    frame = np.full((h, w, 3), 20, dtype=np.uint8)
+    sim_state = [AutoModeState.HIDDEN]
+
+    def _build_mgr() -> tuple[AITacticalManager, ModeController]:
+        mgr = AITacticalManager(repository=repo)
+        ctrl = ModeController(mgr)
+        ctrl.current_mode = "red"
+        monkeypatch.setattr(ctrl, "update_status_text", status_updates.append)
+        mgr.auto_executor = AutoBattleExecutor(
+            min_turn_cooldown=0.05,
+            retry_cooldown_range=None,
+            reaction_delay_range=(0.0, 0.001),
+            inter_click_delay_range=(0.0, 0.001),
+            target_jitter_px=0.0,
+            skill_jitter_px=0.0,
+            input_backend=lambda act, x, y: (clicks.append((act, x, y)) or True),
+            foreground_checker=lambda _h: True,
+            client_to_screen_fn=lambda _h, ix, iy, iw, ih: (ix, iy, (0, 0, iw, ih)),
+            key_checker=lambda _vk: False,
+            uipi_checker=lambda _h: False,
+        )
+        mgr.enable_mode("red", has_locked_draft=True)
+
+        def _det(_img: np.ndarray, check_auto_bar: bool = True) -> AutoModeDetection:
+            st = sim_state[0]
+            return AutoModeDetection(
+                state=st,
+                button_center_norm=(0.05, 0.92),
+                has_auto_bar=(st == AutoModeState.AUTO),
+                confidence=0.95,
+            )
+
+        monkeypatch.setattr(mgr.auto_mode_detector, "detect", _det)
+        return mgr, ctrl
+
+    # 1a. RESTORING sees HIDDEN > 3.0s -> keeps pending_auto_restore=True, then restores when AUTO returns!
+    mgr, ctrl = _build_mgr()
+    mgr._bypass_state = "RESTORING"
+    mgr._bypass_restore_started_ts = 100.0
+    sim_state[0] = AutoModeState.HIDDEN
+    assert mgr._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 104.0) is True
+    assert mgr._pending_auto_restore is True
+    assert mgr._bypass_state == "RESTORING"
+    assert ctrl.current_mode == "red"
+    assert "待還原為手動模式" in mgr.latest_auto_action_text
+
+    # Button reappears as AUTO -> emits click, then confirms MANUAL cleanly
+    sim_state[0] = AutoModeState.AUTO
+    clicks_before = len(clicks)
+    assert mgr._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 104.5) is True
+    assert len(clicks) == clicks_before + 1
+    sim_state[0] = AutoModeState.MANUAL
+    assert mgr._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 105.0) is True
+    assert mgr._bypass_state == "IDLE"
+    assert mgr._pending_auto_restore is False
+
+    # 1b. HIDDEN exceeds BYPASS_PENDING_RESTORE_MAX_SEC (12.0s) -> triggers safe downgrade + warning
+    mgr._bypass_state = "RESTORING"
+    mgr._bypass_restore_started_ts = 200.0
+    sim_state[0] = AutoModeState.HIDDEN
+    assert mgr._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 213.0) is True
+    assert ctrl.current_mode == "yellow"
+    assert mgr.auto_battle_enabled is False
+    assert mgr._bypass_state == "IDLE"
+    assert mgr._pending_auto_restore is False
+    assert "無法確認切回手動" in mgr.latest_auto_action_text
+
+    # 2a. Emergency stop (F12 / ESC) during WAITING_ADVANCE emits manual-restore warning
+    mgr2, _ctrl2 = _build_mgr()
+    status_updates.clear()
+    mgr2._bypass_state = "WAITING_ADVANCE"
+    mgr2.disable_auto_battle("F12")
+    assert mgr2._bypass_state == "IDLE"
+    assert mgr2._pending_auto_restore is False
+    assert mgr2.AUTO_MODE_MANUAL_RESTORE_WARN in mgr2.latest_auto_action_text
+    assert any(mgr2.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
+
+    # 2b. Manual switch Red -> Yellow via enable_mode() during RESTORING emits warning
+    mgr3, _ctrl3 = _build_mgr()
+    status_updates.clear()
+    mgr3._bypass_state = "RESTORING"
+    mgr3.enable_mode("yellow", has_locked_draft=True)
+    assert mgr3._bypass_state == "IDLE"
+    assert mgr3.AUTO_MODE_MANUAL_RESTORE_WARN in mgr3.latest_auto_action_text
+    assert any(mgr3.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
+
+    # 2c. Manual switch Red -> Green via close_ui_sync() during pending_auto_restore emits warning
+    mgr4, _ctrl4 = _build_mgr()
+    status_updates.clear()
+    mgr4._pending_auto_restore = True
+    mgr4.close_ui_sync(unload_models=False)
+    assert mgr4._pending_auto_restore is False
+    assert mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in mgr4.latest_auto_action_text
+    assert any(mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
+
+

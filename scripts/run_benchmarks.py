@@ -146,32 +146,43 @@ def _measure(
 
 
 def _benchmark_idle_polling_cpu(
-    duration_sec: float = 3.6,
     poll_interval_sec: float = 1.2,
+    batch_polls: int = 200,
 ) -> dict[str, float | int]:
-    """Measures actual process CPU% while running the static 1.2s sleep-mode motion-diff gate."""
+    """Measures CPU overhead of the static sleep-mode motion-diff gate using a batched window.
+
+    Executing `batch_polls` consecutive diff checks ensures accumulated CPU compute exceeds
+    Windows' ~15.6 ms thread-time clock tick resolution before normalizing to `poll_interval_sec`.
+    """
     roi = np.random.default_rng(7).integers(0, 255, size=(345, 700), dtype=np.uint8)
     prev_blur = get_downsampled_blur(roi)
     assert prev_blur is not None
+    # Warm up CPU frequency/caches outside measurement
+    for _ in range(10):
+        curr = get_downsampled_blur(roi)
+        if curr is not None:
+            _ = cv2.mean(cv2.absdiff(curr, prev_blur))[0]
 
-    polls = max(1, int(round(duration_sec / max(0.05, poll_interval_sec))))
-    t_wall_0 = time.perf_counter()
-    t_cpu_0 = time.process_time()
+    polls = max(20, int(batch_polls))
+    cpu_ns_0 = time.process_time_ns()
+    wall_ns_0 = time.perf_counter_ns()
     for _ in range(polls):
         curr = get_downsampled_blur(roi)
         assert curr is not None
         _ = cv2.mean(cv2.absdiff(curr, prev_blur))[0]
-        time.sleep(poll_interval_sec)
-    cpu_elapsed = max(0.0, time.process_time() - t_cpu_0)
-    wall_elapsed = max(1e-6, time.perf_counter() - t_wall_0)
+    wall_ns = max(1, time.perf_counter_ns() - wall_ns_0)
+    cpu_ns = max(0, time.process_time_ns() - cpu_ns_0)
+    effective_ns = cpu_ns if cpu_ns > 0 else wall_ns
 
-    single_core_pct = (cpu_elapsed / wall_elapsed) * 100.0
+    per_poll_cpu_ms = (effective_ns / float(polls)) / 1_000_000.0
+    single_core_pct = (per_poll_cpu_ms / (max(0.05, poll_interval_sec) * 1000.0)) * 100.0
     cpu_cores = max(1, os.cpu_count() or 1)
     host_pct = single_core_pct / float(cpu_cores)
     return {
         "poll_interval_sec": round(poll_interval_sec, 2),
         "polls_executed": polls,
-        "wall_seconds": round(wall_elapsed, 3),
+        "per_poll_cpu_ms": round(per_poll_cpu_ms, 4),
+        "wall_seconds": round(wall_ns / 1_000_000_000.0, 4),
         "cpu_cores": cpu_cores,
         "process_cpu_pct_single_core": round(single_core_pct, 4),
         "host_cpu_pct_normalized": round(host_pct, 4),
@@ -300,6 +311,19 @@ def _benchmark_llm_memory_lifecycle(cycles: int = 2, skip: bool = False) -> dict
         "baseline_private_commit_mb": baseline_priv_mb,
         "cycles": cycle_records,
     }
+
+
+def _load_preserved_stress_validation(out_path: Path) -> Any:
+    """Reads any existing `real_youtube_stress_validation` section so re-runs do not clobber it."""
+    if not out_path.is_file():
+        return None
+    try:
+        existing_data = json.loads(out_path.read_text(encoding="utf-8"))
+        if isinstance(existing_data, dict):
+            return existing_data.get("real_youtube_stress_validation")
+    except Exception:
+        return None
+    return None
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -480,7 +504,7 @@ def main(argv: list[str] | None = None) -> None:
             crop=e2e_crop,
             is_cancelled_fn=lambda: False,
         )
-        e2e_presenter.schedule_advice_text(e2e_root, decision["advice"], lambda: False)  # type: ignore[arg-type]
+        e2e_presenter.schedule_advice_text(e2e_root, decision.advice, lambda: False)  # type: ignore[arg-type]
         tx, ty = opp_s["Slot 1"]["pos"]
         e2e_mapper.map_image_to_screen(1001, tx, ty, 1280, 720, crop=e2e_crop)
 
@@ -488,9 +512,12 @@ def main(argv: list[str] | None = None) -> None:
         cycles=args.llm_cycles,
         skip=args.skip_llm_memory,
     )
-    idle_polling_cpu = _benchmark_idle_polling_cpu(duration_sec=3.6, poll_interval_sec=1.2)
+    idle_polling_cpu = _benchmark_idle_polling_cpu(poll_interval_sec=1.2, batch_polls=200)
 
-    results = {
+    out_path = PROJECT_ROOT / "docs" / "BENCHMARKS.json"
+    preserved_stress = _load_preserved_stress_validation(out_path)
+
+    results: dict[str, Any] = {
         "metadata": {
             "python_version": platform.python_version(),
             "platform": platform.platform(),
@@ -516,8 +543,9 @@ def main(argv: list[str] | None = None) -> None:
         "idle_polling_cpu": idle_polling_cpu,
         "llm_memory_lifecycle": llm_memory_lifecycle,
     }
+    if preserved_stress is not None:
+        results["real_youtube_stress_validation"] = preserved_stress
 
-    out_path = PROJECT_ROOT / "docs" / "BENCHMARKS.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 

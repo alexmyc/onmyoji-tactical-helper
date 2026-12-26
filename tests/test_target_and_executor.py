@@ -8,6 +8,7 @@ pytest.importorskip("win32gui")
 
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor  # noqa: E402
 from onmyoji_helper.decision.target_selector import TargetSelector  # noqa: E402
+from onmyoji_helper.domain.models import LLMAdviceResult  # noqa: E402
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository  # noqa: E402
 from onmyoji_helper.infra.win32_input import VK_F12  # noqa: E402
 from onmyoji_helper.vision.turn_detector import TurnDetector  # noqa: E402
@@ -344,9 +345,11 @@ def test_p0_target_selector_defaults_and_llm_override_revocation() -> None:
         active_shiki_name="帝釋天",
     )
     llm_res = eng.get_tactical_advice(det_payload, mode="LLM")
-    assert llm_res["chosen_skill"] == "S2"
-    assert llm_res["target_slot"] == "Slot 2"
-    assert "先手控制提示" in llm_res["advice"]
+    assert isinstance(llm_res, LLMAdviceResult)
+    assert not hasattr(llm_res, "chosen_skill")
+    assert not hasattr(llm_res, "target_slot")
+    assert not hasattr(llm_res, "target_is_enemy")
+    assert "先手控制提示" in llm_res.advice
 
 
 def test_p0_safety_guard_restart_race_and_partial_click_retry_accounting() -> None:
@@ -492,3 +495,61 @@ def test_p1_skill_fallback_order_priority_sorting_and_16_10_slot1() -> None:
     )
     assert ok is True
     assert clicks == [("click", 888, 746), ("click", 840, 240)]
+
+
+def test_single_target_skill_aborts_before_skill_click_when_target_missing_or_unmapped() -> None:
+    """Fix #2: Single-target skill MUST abort BEFORE clicking skill button if no valid target maps."""
+    td = TurnDetector()
+    skill_map = {"s1": "slot_2", "s2": "slot_3", "s3": "slot_4", "s4": None}
+    avail = {"s1": True, "s2": True, "s3": False, "s4": False}
+    my_status = {"Slot 1": {"name": "追月神", "alive": True, "pos": (350, 500)}}
+
+    # Case A: All enemies dead / zero coordinates -> MUST NOT click S2 skill button!
+    clicks_dead: list[tuple[str, int, int]] = []
+    ex_dead = _build_test_executor(clicks_dead)
+    ok_dead, msg_dead = ex_dead.execute_turn_action(
+        hwnd=999,
+        img_w=1136,
+        img_h=640,
+        active_shiki_name="帝釋天",
+        chosen_skill="S2",
+        scope="敵方單體",
+        target_slot="Slot 1",
+        target_name="神啟荒",
+        target_is_enemy=True,
+        available_skills=avail,
+        skill_mapping=skill_map,
+        physical_slots=td.PHYSICAL_SLOTS,
+        my_status=my_status,
+        opp_status={"Slot 1": {"name": "神啟荒", "alive": False, "pos": (0, 0)}},
+        skip_initial_reaction_sleep=True,
+    )
+    assert ok_dead is False
+    assert "無有效存活目標座標" in msg_dead
+    assert clicks_dead == []
+    assert ex_dead.attempts_in_current_turn == 0
+
+    # Case B: Out-of-bounds target pos -> map_image_to_screen returns None -> abort before skill click!
+    clicks_oob: list[tuple[str, int, int]] = []
+    ex_oob = _build_test_executor(clicks_oob)
+    ok_oob, msg_oob = ex_oob.execute_turn_action(
+        hwnd=999,
+        img_w=1136,
+        img_h=640,
+        active_shiki_name="帝釋天",
+        chosen_skill="S2",
+        scope="敵方單體",
+        target_slot="Slot 1",
+        target_name="神啟荒",
+        target_is_enemy=True,
+        available_skills=avail,
+        skill_mapping=skill_map,
+        physical_slots=td.PHYSICAL_SLOTS,
+        my_status=my_status,
+        opp_status={"Slot 1": {"name": "神啟荒", "alive": True, "pos": (-5, -5)}},
+        skip_initial_reaction_sleep=True,
+    )
+    assert ok_oob is False
+    assert "無有效存活目標座標" in msg_oob
+    assert clicks_oob == []
+    assert ex_oob.attempts_in_current_turn == 0

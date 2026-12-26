@@ -6,6 +6,7 @@ deterministic offline unit testing across vision, decision, and automation layer
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 import numpy as np
 
@@ -131,6 +132,30 @@ class TargetDecision:
     chosen_skill: str
     scope: str
     target_is_enemy: bool
+
+
+@dataclass(frozen=True)
+class DeterministicActionPlan:
+    """Deterministic skill and target resolution produced strictly by domain rules."""
+
+    payload: dict[str, Any]
+    skill_states: dict[str, bool]
+    turn_key: tuple[bool, str | None]
+    active_shiki: str
+    chosen_skill: str
+    skill_scope: str
+    rec_slot: str | None
+    rec_name: str
+    target_is_enemy: bool
+
+
+@dataclass(frozen=True)
+class LLMAdviceResult:
+    """Natural-language tactical commentary only; omits execution skill/target fields."""
+
+    advice: str
+    mode: str = ""
+    is_fallback: bool = False
 
 
 SlotStatusMap = dict[str, dict[str, object]]

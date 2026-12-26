@@ -29,6 +29,7 @@ class BattlePresenter:
         self.overlay_ui: BattleOverlayUI | None = None
         self._last_warn_ts: float = 0.0
         self._session_epoch: int = 0
+        self._overlay_generation: int = 0
         self._ai_ui_alive: bool = False
         self._overlay_ui_alive: bool = False
         self._ai_ui_internal: bool = False
@@ -37,6 +38,7 @@ class BattlePresenter:
     def bump_epoch(self) -> int:
         """Advances the UI session epoch so stale queued `.after(0, ...)` callbacks are dropped."""
         self._session_epoch += 1
+        self._overlay_generation += 1
         return self._session_epoch
 
     def needs_windows(self, show_overlay: bool) -> bool:
@@ -73,6 +75,7 @@ class BattlePresenter:
     ) -> None:
         """Schedules creation or refresh of tactical and HUD windows on the main thread."""
         req_epoch = self._session_epoch
+        req_ov_gen = self._overlay_generation
 
         def _create() -> None:
             if req_epoch != self._session_epoch or is_cancelled_fn():
@@ -89,6 +92,8 @@ class BattlePresenter:
                 self._warn_throttled(f"⚠️ [BattlePresenter] 建立 AI 戰術面板異常 (不影響主循環): {exc}")
 
             if show_overlay:
+                if req_ov_gen != self._overlay_generation:
+                    return
                 try:
                     from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 
@@ -100,6 +105,7 @@ class BattlePresenter:
                     self._overlay_ui_alive = False
                     self._warn_throttled(f"⚠️ [BattlePresenter] 建立 Overlay 覆蓋層異常 (不影響主循環): {exc}")
             elif self.overlay_ui is not None:
+                self._overlay_generation += 1
                 ov_to_close = self.overlay_ui
                 self.overlay_ui = None
                 self._overlay_ui_alive = False
@@ -134,6 +140,7 @@ class BattlePresenter:
     ) -> None:
         """Snapshots frame state (without retaining the 6MB image array) and schedules HUD draw."""
         req_epoch = self._session_epoch
+        req_ov_gen = self._overlay_generation
         my_snap = {k: dict(v) for k, v in my_status.items()}
         opp_snap = {k: dict(v) for k, v in opp_status.items()}
         skills_snap = dict(skill_states)
@@ -142,6 +149,7 @@ class BattlePresenter:
         def _draw() -> None:
             if (
                 req_epoch != self._session_epoch
+                or req_ov_gen != self._overlay_generation
                 or is_cancelled_fn()
                 or self.overlay_ui is None
                 or not self.overlay_ui.winfo_exists()
@@ -216,9 +224,10 @@ class BattlePresenter:
         if root_window is None or ov_ref is None:
             return
         req_epoch = self._session_epoch
+        req_ov_gen = self._overlay_generation
 
         def _hide() -> None:
-            if req_epoch != self._session_epoch:
+            if req_epoch != self._session_epoch or req_ov_gen != self._overlay_generation:
                 return
             try:
                 if ov_ref.winfo_exists():
@@ -235,6 +244,7 @@ class BattlePresenter:
 
     def destroy_overlay(self, root_window: tk.Tk | None) -> None:
         """Destroys ONLY `overlay_ui` on the main thread while preserving `ai_ui` and `_session_epoch`."""
+        self._overlay_generation += 1
         ov_to_destroy = self.overlay_ui
         self.overlay_ui = None
         self._overlay_ui_alive = False

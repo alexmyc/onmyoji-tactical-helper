@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from onmyoji_helper.domain.models import LLMAdviceResult
 from onmyoji_helper.infra.paths import resolve_asset_path
 from onmyoji_helper.infra.win32_privilege import trim_process_memory
 
@@ -25,7 +26,9 @@ class TacticalEngineProtocol(Protocol):
 
     llm: Any
 
-    def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]: ...
+    def get_tactical_advice(
+        self, payload: dict[str, Any], mode: str = "LLM"
+    ) -> LLMAdviceResult | dict[str, Any]: ...
 
     def release(self) -> None: ...
 
@@ -58,8 +61,9 @@ class ModelLifecycleManager:
 
     def has_active_gpu_llm(self) -> bool:
         """Returns True if local Gemma-4 GGUF is loaded and active."""
-        engine = self.tactical_engine
-        return bool(engine is not None and engine.llm is not None)
+        with self.llm_lock:
+            engine = self.tactical_engine
+            return bool(engine is not None and engine.llm is not None)
 
     def warmup_in_background(self) -> None:
         """Asynchronously pre-loads YOLOv8 (with 1x dummy kernel warmup) & TacticalEngine."""
@@ -71,7 +75,7 @@ class ModelLifecycleManager:
         def _warmup_worker() -> None:
             try:
                 ok = self.ensure_loaded()
-                if ok and self.yolo_model is not None:
+                if ok:
                     dummy = np.zeros((64, 64, 3), dtype=np.uint8)
                     self.predict_yolo(dummy)
                     logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 + TacticalEngine 已就緒)。")
@@ -171,12 +175,19 @@ class ModelLifecycleManager:
                     verbose=False,
                 )
 
-    def run_llm_advice(self, payload: dict) -> dict | None:
-        """Runs tactical reasoning under `llm_lock`."""
+    def run_llm_advice(self, payload: dict[str, Any]) -> LLMAdviceResult | None:
+        """Runs tactical reasoning under `llm_lock` and returns advice-only text/mode."""
         with self.llm_lock:
             if self.tactical_engine is None:
                 return None
-            return self.tactical_engine.get_tactical_advice(payload, mode="LLM")
+            raw = self.tactical_engine.get_tactical_advice(payload, mode="LLM")
+        if isinstance(raw, LLMAdviceResult):
+            return raw
+        return LLMAdviceResult(
+            advice=str(raw.get("advice", "")),
+            mode=str(raw.get("mode", "")),
+            is_fallback=bool(raw.get("is_fallback", False)),
+        )
 
     @staticmethod
     def purge_cuda_cache() -> None:

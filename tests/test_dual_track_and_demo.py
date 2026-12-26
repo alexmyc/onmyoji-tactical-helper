@@ -157,10 +157,10 @@ def test_demo_sandbox_controller_all_four_scenarios() -> None:
 
 
 def test_version_consistency_and_cross_platform_demo_smoke() -> None:
-    """Ensures `__version__ == '2.0.0'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
+    """Ensures `__version__ == '2.0.1'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
     root_dir = Path(__file__).resolve().parent.parent
     pyproject_data = tomllib.loads((root_dir / "pyproject.toml").read_text(encoding="utf-8"))
-    assert onmyoji_helper.__version__ == "2.0.0"
+    assert onmyoji_helper.__version__ == "2.0.1"
     assert pyproject_data["project"]["version"] == onmyoji_helper.__version__
 
     # Simulate a clean Linux / cross-platform machine (blocking pywin32, pygetwindow, YOLO, Torch, OCR, LLM)
@@ -192,8 +192,10 @@ run_application(["--demo", "--smoke-exit-ms", "800"])
         timeout=20,
         check=False,
     )
-    if "TclError" not in proc.stderr:
-        assert proc.returncode == 0, f"Cross-platform --demo smoke failed:\n{proc.stderr}"
+    if "TclError" not in f"{proc.stdout}\n{proc.stderr}":
+        assert proc.returncode == 0, (
+            f"Cross-platform --demo smoke failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
 
 
 def test_eval_sandbox_narrow_ui_labels_and_widget_constraints() -> None:
@@ -483,9 +485,12 @@ def test_frozen_executable_creates_zero_log_files_unless_explicitly_enabled(
 
 def test_benchmark_llm_memory_lifecycle_skips_gracefully_without_gguf(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """Ensures `scripts/run_benchmarks.py` memory routine skips cleanly when disabled or missing GGUF."""
+    """Ensures `scripts/run_benchmarks.py` skips cleanly without GGUF, measures non-zero idle CPU,
+    and preserves existing `real_youtube_stress_validation` records across benchmark reruns."""
     import importlib.util
+    import json
 
     script_path = Path(__file__).resolve().parent.parent / "scripts" / "run_benchmarks.py"
     spec = importlib.util.spec_from_file_location("run_benchmarks_mod", str(script_path))
@@ -505,6 +510,20 @@ def test_benchmark_llm_memory_lifecycle_skips_gracefully_without_gguf(
     missing = bench_mod._benchmark_llm_memory_lifecycle(cycles=1, skip=False)
     assert missing["status"] == "skipped"
     assert missing["reason"]
+
+    # 3. Batched idle polling CPU gauge exceeds OS tick granularity (> 0.0%)
+    idle_cpu = bench_mod._benchmark_idle_polling_cpu(poll_interval_sec=1.2, batch_polls=30)
+    assert idle_cpu["per_poll_cpu_ms"] > 0.0
+    assert idle_cpu["process_cpu_pct_single_core"] > 0.0
+
+    # 4. Existing real_youtube_stress_validation section is preserved across benchmark overwrites
+    fake_bench = tmp_path / "BENCHMARKS.json"
+    fake_stress = {"multi_match_stress": {"cycles": 3, "consecutive_matches": 9}}
+    fake_bench.write_text(
+        json.dumps({"benchmarks": {}, "real_youtube_stress_validation": fake_stress}),
+        encoding="utf-8",
+    )
+    assert bench_mod._load_preserved_stress_validation(fake_bench) == fake_stress
 
 
 def test_p1_sandbox_close_callback_pauses_worker_flag() -> None:

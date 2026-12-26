@@ -13,7 +13,6 @@ import threading
 import time
 import tkinter as tk
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 import cv2
@@ -27,6 +26,8 @@ from onmyoji_helper.domain.models import (
     ONMYOJI_SLOT,
     UNKNOWN_SHIKIGAMI,
     AutoModeState,
+    DeterministicActionPlan,
+    LLMAdviceResult,
     OnmyojiSkillProfile,
     OnmyojiSpatialEstimate,
     OperatingMode,
@@ -47,20 +48,7 @@ from onmyoji_helper.vision.turn_detector import TurnDetector
 
 logger = logging.getLogger("OnmyojiHelper")
 
-
-@dataclass(frozen=True)
-class _TurnActionPlan:
-    """Resolved per-frame turn metadata, tactical payload, and effective skill/target selection."""
-
-    payload: dict[str, Any]
-    skill_states: dict[str, bool]
-    turn_key: tuple[bool, str | None]
-    active_shiki: str
-    chosen_skill: str
-    skill_scope: str
-    rec_slot: str | None
-    rec_name: str
-    target_is_enemy: bool
+_TurnActionPlan = DeterministicActionPlan
 
 
 class AITacticalManager:
@@ -82,8 +70,11 @@ class AITacticalManager:
     BYPASS_MIN_DWELL_SEC: float = 0.85
     BYPASS_MAX_DWELL_SEC: float = 2.60
     BYPASS_RESTORE_WAIT_MAX_SEC: float = 3.0
+    BYPASS_PENDING_RESTORE_MAX_SEC: float = 12.0
     BYPASS_CLICK_COOLDOWN_SEC: float = 0.35
     BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
+    AUTO_MODE_MANUAL_RESTORE_WARN: str = "⚠️ 遊戲目前仍處於內建「自動」模式，請手動點擊左下角切回"
+    AUTO_MODE_RESTORE_FAIL_WARN: str = "⚠️ 無法確認切回手動（遊戲可能仍在自動模式），已觸發安全降級"
 
     def __init__(
         self,
@@ -143,6 +134,7 @@ class AITacticalManager:
         self._cached_onmyoji_profile: OnmyojiSkillProfile | None = None
 
         self._bypass_state: str = "IDLE"
+        self._pending_auto_restore: bool = False
         self._bypass_started_ts: float = 0.0
         self._bypass_last_click_ts: float = 0.0
         self._bypass_restore_started_ts: float = 0.0
@@ -256,13 +248,31 @@ class AITacticalManager:
                 except Exception as exc:
                     logger.debug(f"[BattleCoordinator] Initial Red Mode window check skipped: {exc}")
         else:
+            was_in_auto_bypass = self._is_game_possibly_in_auto_bypass()
             self._reset_bypass_state()
             self.auto_executor.stop_immediately()
+            if was_in_auto_bypass:
+                logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_MANUAL_RESTORE_WARN}")
+                with self._state_lock:
+                    self.latest_auto_action_text = self.AUTO_MODE_MANUAL_RESTORE_WARN
+                    adv = self.latest_advice_text
+                    display_txt = (
+                        f"{self.AUTO_MODE_MANUAL_RESTORE_WARN}\n\n{adv}"
+                        if adv
+                        else self.AUTO_MODE_MANUAL_RESTORE_WARN
+                    )
+                if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+                    self.mode_controller.update_status_text(self.AUTO_MODE_MANUAL_RESTORE_WARN)
+                if target == OperatingMode.YELLOW.value:
+                    self.presenter.schedule_advice_text(
+                        self.root_window, display_txt, self._is_cancelled
+                    )
 
         self.wake_loop()
 
     def disable_auto_battle(self, reason: str = "") -> None:
         """Immediately stops Red Mode clicking and tears down HUD overlay while keeping AI advice active."""
+        was_in_auto_bypass = self._is_game_possibly_in_auto_bypass()
         self.auto_battle_enabled = False
         self.show_overlay = False
         self._reset_bypass_state()
@@ -273,6 +283,15 @@ class AITacticalManager:
             if reason
             else "⚠️ 已手動緊急煞車，切回黃色模式"
         )
+        if (
+            was_in_auto_bypass
+            and "無法確認切回手動" not in reason
+            and "請手動點擊左下角切回" not in reason
+        ):
+            logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_MANUAL_RESTORE_WARN}")
+            msg = f"{msg}\n{self.AUTO_MODE_MANUAL_RESTORE_WARN}"
+            if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+                self.mode_controller.update_status_text(self.AUTO_MODE_MANUAL_RESTORE_WARN)
         with self._state_lock:
             self.latest_auto_action_text = msg
             adv = self.latest_advice_text
@@ -301,10 +320,17 @@ class AITacticalManager:
 
     def close_ui_sync(self, unload_models: bool = True) -> None:
         """Synchronously halts active battle threads, resets tracker baselines, and releases models."""
+        was_in_auto_bypass = self._is_game_possibly_in_auto_bypass()
         self.auto_battle_enabled = False
         self.show_overlay = False
         self._reset_bypass_state()
         self.auto_executor.stop_immediately()
+        if was_in_auto_bypass:
+            logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_MANUAL_RESTORE_WARN}")
+            with self._state_lock:
+                self.latest_auto_action_text = self.AUTO_MODE_MANUAL_RESTORE_WARN
+            if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+                self.mode_controller.update_status_text(self.AUTO_MODE_MANUAL_RESTORE_WARN)
         self.wake_loop()
 
         with self.session_lock:
@@ -354,6 +380,7 @@ class AITacticalManager:
     def _reset_bypass_state(self, reset_consecutive: bool = True) -> None:
         """Clears Red Mode Manual->Auto->Manual bypass state cleanly."""
         self._bypass_state = "IDLE"
+        self._pending_auto_restore = False
         self._bypass_started_ts = 0.0
         self._bypass_last_click_ts = 0.0
         self._bypass_restore_started_ts = 0.0
@@ -366,6 +393,13 @@ class AITacticalManager:
         self._had_normal_attempt_this_turn = False
         if reset_consecutive:
             self._consecutive_bypass_turns = 0
+
+    def _is_game_possibly_in_auto_bypass(self) -> bool:
+        """Returns True if Red Mode may have left the client toggle in built-in Auto mode."""
+        return (
+            self._bypass_state in ("TRIGGERING", "WAITING_ADVANCE", "RESTORING")
+            or self._pending_auto_restore
+        )
 
     @staticmethod
     def _extract_valid_combat_points(
@@ -628,12 +662,16 @@ class AITacticalManager:
         try:
             if self._is_cancelled():
                 return
-            advice_dict = self.models.run_llm_advice(payload)
-            if advice_dict is None or self._is_cancelled():
+            advice_res = self.models.run_llm_advice(payload)
+            if advice_res is None or self._is_cancelled():
                 return
 
-            advice_msg = str(advice_dict.get("advice", ""))
-            mode_desc = str(advice_dict.get("mode", ""))
+            if isinstance(advice_res, LLMAdviceResult):
+                advice_msg = str(advice_res.advice)
+                mode_desc = str(advice_res.mode)
+            else:
+                advice_msg = str(advice_res.get("advice", ""))
+                mode_desc = str(advice_res.get("mode", ""))
             mode_tag = f" [{mode_desc}]" if mode_desc else ""
 
             with self._state_lock:
@@ -805,7 +843,7 @@ class AITacticalManager:
         is_my_turn: bool,
         skill_states: dict[str, bool],
         current_time: float,
-    ) -> _TurnActionPlan:
+    ) -> DeterministicActionPlan:
         """Identifies the acting unit, synchronizes turn-edge state, and resolves deterministic skill/target."""
         active_slot: str | None = None
         active_shiki: str = UNKNOWN_SHIKIGAMI
@@ -913,7 +951,7 @@ class AITacticalManager:
         chosen_skill = str(payload.get("chosen_skill", "S1"))
         skill_scope = str(payload.get("skill_scope", "敵方單體"))
 
-        return _TurnActionPlan(
+        return DeterministicActionPlan(
             payload=payload,
             skill_states=skill_states,
             turn_key=current_turn_key,
@@ -1006,12 +1044,15 @@ class AITacticalManager:
         Returns True when bypass owns this frame and normal skill/target clicking MUST be suppressed.
         """
         if self._bypass_state == "IDLE":
-            if not is_my_turn:
-                if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
-                    self._consecutive_bypass_turns = 0
-                self._bypass_count_this_turn = 0
-                self._had_normal_attempt_this_turn = False
-            return False
+            if self._pending_auto_restore:
+                self._bypass_state = "RESTORING"
+            else:
+                if not is_my_turn:
+                    if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
+                        self._consecutive_bypass_turns = 0
+                    self._bypass_count_this_turn = 0
+                    self._had_normal_attempt_this_turn = False
+                return False
 
         if self._bypass_state == "TRIGGERING":
             if (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC:
@@ -1084,6 +1125,7 @@ class AITacticalManager:
 
             if det.state == AutoModeState.MANUAL and not det.has_auto_bar:
                 self._bypass_state = "IDLE"
+                self._pending_auto_restore = False
                 self.turn_detector.invalidate_skill_mode()
                 if self._bypass_turn_advanced:
                     self.auto_executor.observe_turn_state(False)
@@ -1095,10 +1137,18 @@ class AITacticalManager:
                 return True
 
             if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
-                if (current_time - self._bypass_restore_started_ts) >= self.BYPASS_RESTORE_WAIT_MAX_SEC:
+                restore_wait = current_time - self._bypass_restore_started_ts
+                if restore_wait >= self.BYPASS_PENDING_RESTORE_MAX_SEC:
                     self._bypass_state = "IDLE"
-                    self.auto_executor.observe_turn_state(False)
-                    self.turn_detector.invalidate_skill_mode()
+                    self._pending_auto_restore = False
+                    logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_RESTORE_FAIL_WARN}")
+                    self._handle_emergency_stop(self.AUTO_MODE_RESTORE_FAIL_WARN)
+                    return True
+                if restore_wait >= self.BYPASS_RESTORE_WAIT_MAX_SEC:
+                    self._pending_auto_restore = True
+                    self._set_auto_status_message(
+                        "⏳ [紅色全自動] 動畫過場遮擋按鈕，待還原為手動模式..."
+                    )
                 return True
 
             if self._bypass_restore_attempts < 2:
@@ -1111,9 +1161,9 @@ class AITacticalManager:
                 return True
 
             self._bypass_state = "IDLE"
-            err_msg = "自動模式切回手動失敗，已安全退回黃色模式"
-            logger.warning(f"🛑 [AutoBypass] {err_msg}")
-            self._handle_emergency_stop(err_msg)
+            self._pending_auto_restore = False
+            logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_RESTORE_FAIL_WARN}")
+            self._handle_emergency_stop(self.AUTO_MODE_RESTORE_FAIL_WARN)
             return True
 
         self._bypass_state = "IDLE"
@@ -1129,7 +1179,7 @@ class AITacticalManager:
         my_status: dict[str, dict[str, Any]],
         opp_status: dict[str, dict[str, Any]],
         is_my_turn: bool,
-        plan: _TurnActionPlan,
+        plan: DeterministicActionPlan,
         skill_mapping_snapshot: dict[str, str | None],
         current_time: float,
     ) -> None:
