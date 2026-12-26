@@ -82,7 +82,7 @@ Training configurations and validation metrics are archived in [`docs/model_arti
 ![YOLOv8n Validation Confusion Matrix](model_artifacts/confusion_matrix.png)
 
 ### 3.2 Untouched 5v5 Core Tracker (`vision/spatial_tracker.py`)
-`StateParser` remains untouched (`0` code modifications in `v2.0.0`), preserving its empirically calibrated math across live and synthetic stress tests:
+`StateParser` remains untouched (`0` code modifications across `v2.0.0`–`v2.0.1`), preserving its empirically calibrated math across live and synthetic stress tests:
 - **Actionable Turn-UI Calibration**: `AITacticalManager` executes `StateParser.reset_baseline()` when `TurnDetector.is_my_turn == True` confirms opening pre-emptive animations have settled (using a `3.5s` opponent-first provisional fallback followed by mandatory first-turn recalibration).
 - **Symmetric Formation Refresh + Uniform DP + RANSAC 2D Affine**: Enforces symmetric gap-ratio coherence across enemy/ally formations, uniform per-slot DP skip penalties (`max(radius) + 1.0`), rigid pan pre-alignment for $< 5$ survivors, RANSAC `cv2.estimateAffinePartial2D`, velocity-adaptive EMA with `3.5s` ultimate-VFX occlusion bridging, Pass-2 revival re-acquisition, and partial-camp drift self-healing.
 
@@ -101,7 +101,7 @@ flowchart LR
    - *Check 1 (Center-Column Vertical Stack)*: Pairs boxes within horizontal tolerance `_STACK_MAX_DX_RATIO = 0.065w` inside center band `[0.30w, 0.72w]` separated vertically by `_STACK_MIN_DY_RATIO >= 0.110h`, isolating the deeper back-row box (`smaller cy` for enemy, `larger cy` for ally).
    - *Check 2 (U-Arc Chord Residual)*: When front-center `Slot 2` is temporarily occluded, evaluates vertical residual relative to flanking neighbors `(left_m, right_m)` inside `[0.38w, 0.62w]`; opposite-curvature outliers exceeding `_CHORD_RESIDUAL_RATIO >= 0.072h` are stripped cleanly.
    - *Check 3 (`Slot 2` Depth Reference)*: After mid-match knockouts, compares lone center candidates against locked `Slot 2` `(cx, cy)` (`|dx| <= 0.075w`, vertical depth `> 0.100h` ally / `<-0.090h` enemy).
-2. **Post-Parse U-Arc Coordinate Inference (`estimate_onmyoji_positions`)**: Records directly stripped back-row coordinates (`source="detected"`) or infers `(ally_pos, opp_pos)` geometrically from live tracked `Slot 1..5` U-arc centers (`source="inferred"`: horizontally `(Slot1 + Slot3) / 2`, vertically offset behind `Slot 2`), running at **`0.05 ms` P50** across 105 real YouTube frames.
+2. **Post-Parse U-Arc Coordinate Inference (`estimate_onmyoji_positions`)**: Records directly stripped back-row coordinates (`source="detected"`) or infers `(ally_pos, opp_pos)` geometrically from live tracked `Slot 1..5` U-arc centers (`source="inferred"`: horizontally `(Slot1 + Slot3) / 2`, vertically offset behind `Slot 2`), running at **`0.05 ms` P50** across 105 offline recorded PvP frames.
 
 ---
 
@@ -150,7 +150,7 @@ stateDiagram-v2
     WAITING_ADVANCE --> RESTORING: Dwell >= 0.85s AND (Avatar < 0.72 OR Cutscene HIDDEN OR Dwell >= 2.60s)
     RESTORING --> IDLE: Confirmed MANUAL (Reset Turn Retries & Reclaim Control)
 ```
-- **Cross-Validated Dual-Region OCR**: `AutoModeButtonDetector` inspects the bottom-left toggle ROI (`0.00..0.18W, 0.78..0.995H`) across Traditional Chinese, Simplified Chinese, and English (`MANUAL` / `AUTO` / `HIDDEN`) and cross-validates the bottom-right 6-portrait auto-skill bar (`0.50..0.995W, 0.925..0.998H`) whenever not confirmed `MANUAL`—preventing skill clicks during Auto mode (`18/18 = 100.0%` across 13 Task-B + 5 fresh 1080p60 PvP frames).
+- **Cross-Validated Dual-Region OCR**: `AutoModeButtonDetector` inspects the bottom-left toggle ROI (`0.00..0.18W, 0.78..0.995H`) across Traditional Chinese, Simplified Chinese, and English (`MANUAL` / `AUTO` / `HIDDEN`) and cross-validates the bottom-right 6-portrait auto-skill bar (`0.50..0.995W, 0.925..0.998H`) whenever not confirmed `MANUAL`—preventing skill clicks during Auto mode (`18/18 = 100.0%` across 13 multi-theme + 5 1080p60 PvP frames in offline recorded streams).
 - **Bounded Circuit Breakers & Recovery Guards**: Limited to `BYPASS_TRIGGER_ATTEMPTS = 3`, `MAX_BYPASS_PER_TURN = 1`, `MAX_CONSECUTIVE_BYPASSES = 2`, and `MAX_TURN_RETRIES = 5`. If the toggle stays `HIDDEN` behind extended animations past `BYPASS_RESTORE_WAIT_MAX_SEC = 3.0s`, `_pending_auto_restore` preserves `RESTORING` up to `BYPASS_PENDING_RESTORE_MAX_SEC = 12.0s` (clicking to restore as soon as `AUTO` reappears, or triggering a safe emergency downgrade on timeout). If the user interrupts via `F12`/`ESC` or manual Yellow/Green mode switches mid-bypass, an explicit manual-restore warning notifies the user that the client toggle may remain in built-in Auto.
 
 ### 5.3 Type-Enforced Target Authority & Post-Join LLM RAM Reclamation

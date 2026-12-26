@@ -31,7 +31,7 @@ To enable frictionless technical evaluation without risking accidental exposure 
 4. **Public Sandbox Fallback (`--demo` & Zero-Config Startup)**:
    - When `.env` is absent or `--demo` is supplied, `EnvLoader`, `AuthService`, and `SheetsSyncStore` bypass all external network requests and Windows UAC elevation prompts, operating 100% offline against the built-in sample dataset (`src/onmyoji_helper/domain/public_demo_data.py`).
 5. **Local Cache Obfuscation**:
-   - When Private Cloud Sync is explicitly configured via an untracked `.env`, synchronized playbook tables are stored under `%LOCALAPPDATA%` using vectorized NumPy XOR obfuscation rather than plaintext temp files in the repository workspace.
+   - When Private Cloud Sync is explicitly configured via an untracked `.env`, synchronized playbook tables are stored under `%APPDATA%` using vectorized NumPy XOR obfuscation rather than plaintext temp files in the repository workspace.
 
 ---
 
