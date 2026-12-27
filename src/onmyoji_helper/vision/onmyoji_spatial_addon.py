@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import cv2
+import numpy as np
+
 from onmyoji_helper.domain.models import OnmyojiSpatialEstimate
 
 # Empirically calibrated center-back Onmyoji invariants across 16:9 and ~21:9 PvP captures
@@ -362,3 +365,111 @@ def estimate_onmyoji_positions(
         ally_source=ally_source,
         opp_source=opp_source,
     )
+
+
+_WEIGHTLESS_OPP_ANCHORS: tuple[tuple[float, float], ...] = (
+    (0.48, 0.36),
+    (0.57, 0.38),
+    (0.66, 0.40),
+    (0.75, 0.42),
+    (0.84, 0.44),
+)
+_WEIGHTLESS_MY_ANCHORS: tuple[tuple[float, float], ...] = (
+    (0.130, 0.65),
+    (0.315, 0.67),
+    (0.495, 0.68),
+    (0.665, 0.67),
+    (0.835, 0.65),
+)
+
+
+def _refine_weightless_anchor(
+    grad: np.ndarray,
+    hp_mask: np.ndarray,
+    ax_n: float,
+    ay_n: float,
+    screen_w: int,
+    screen_h: int,
+    cls_id: int,
+) -> dict[str, Any]:
+    sh, sw = grad.shape[:2]
+    px0 = max(0, int(round((ax_n - 0.055) * sw)))
+    px1 = min(sw, max(px0 + 1, int(round((ax_n + 0.055) * sw))))
+    py0 = max(0, int(round((ay_n - 0.100) * sh)))
+    py1 = min(sh, max(py0 + 1, int(round((ay_n + 0.100) * sh))))
+
+    cx_n = ax_n
+    cy_n = ay_n
+
+    hp_patch = hp_mask[py0:py1, px0:px1]
+    hp_ys, hp_xs = np.nonzero(hp_patch)
+    if hp_xs.size >= 4:
+        cx_n = (px0 + float(np.mean(hp_xs))) / float(sw)
+        cy_n = ((py0 + float(np.mean(hp_ys))) / float(sh)) + 0.08
+    else:
+        g_patch = grad[py0:py1, px0:px1]
+        if g_patch.size > 0 and float(np.max(g_patch)) > 1e-3:
+            thresh = float(np.percentile(g_patch, 65.0))
+            weights = np.where(g_patch >= thresh, g_patch, 0.0)
+            w_sum = float(np.sum(weights))
+            if w_sum > 1e-3:
+                yy, xx = np.mgrid[py0:py1, px0:px1]
+                cx_n = float(np.sum(xx * weights) / w_sum) / float(sw)
+                cy_n = float(np.sum(yy * weights) / w_sum) / float(sh)
+
+    cx_n = max(ax_n - 0.035, min(ax_n + 0.035, cx_n))
+    cy_n = max(ay_n - 0.045, min(ay_n + 0.045, cy_n))
+    return {
+        "cls": cls_id,
+        "cx": float(cx_n * screen_w),
+        "cy": float(cy_n * screen_h),
+    }
+
+
+def detect_weightless_combat_boxes(
+    screen_color: np.ndarray,
+    is_my_turn: bool = False,
+) -> list[dict[str, Any]]:
+    """Weightless OpenCV/NumPy 5v5 anchor detector for GPU/YOLO-free sandbox playback."""
+    if screen_color is None or screen_color.size == 0 or screen_color.ndim < 3:
+        return []
+    screen_h, screen_w = screen_color.shape[:2]
+    if screen_w < 160 or screen_h < 90:
+        return []
+
+    sw, sh = 320, 180
+    small = cv2.resize(screen_color, (sw, sh), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    if float(np.std(gray)) < 12.0:
+        return []
+
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    grad = gx + gy
+
+    h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    opp_hp_full = ((h_ch <= 24) | (h_ch >= 165)) & (s_ch >= 110) & (v_ch >= 120)
+    my_hp_full = (h_ch >= 42) & (h_ch <= 118) & (s_ch >= 100) & (v_ch >= 120)
+
+    opp_band = grad[int(sh * 0.16) : int(sh * 0.56), int(sw * 0.35) : int(sw * 0.94)]
+    my_band = grad[int(sh * 0.44) : int(sh * 0.80), int(sw * 0.04) : int(sw * 0.92)]
+    opp_energy = float(np.mean(opp_band)) if opp_band.size > 0 else 0.0
+    my_energy = float(np.mean(my_band)) if my_band.size > 0 else 0.0
+
+    opp_hp_band = opp_hp_full[int(sh * 0.16) : int(sh * 0.56), int(sw * 0.35) : int(sw * 0.94)]
+    my_hp_band = my_hp_full[int(sh * 0.44) : int(sh * 0.80), int(sw * 0.04) : int(sw * 0.92)]
+    has_hp_cues = (
+        int(np.count_nonzero(opp_hp_band)) >= 8 or int(np.count_nonzero(my_hp_band)) >= 8
+    )
+    has_arena_energy = max(opp_energy, my_energy) >= 14.0
+
+    if not is_my_turn and not has_arena_energy and not has_hp_cues:
+        return []
+
+    boxes: list[dict[str, Any]] = []
+    for ax_n, ay_n in _WEIGHTLESS_OPP_ANCHORS:
+        boxes.append(_refine_weightless_anchor(grad, opp_hp_full, ax_n, ay_n, screen_w, screen_h, cls_id=0))
+    for ax_n, ay_n in _WEIGHTLESS_MY_ANCHORS:
+        boxes.append(_refine_weightless_anchor(grad, my_hp_full, ax_n, ay_n, screen_w, screen_h, cls_id=1))
+    return boxes

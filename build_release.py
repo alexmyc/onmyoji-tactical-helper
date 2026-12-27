@@ -185,6 +185,7 @@ COMMON_HIDDEN_IMPORTS: list[str] = [
     "certifi",
     "PIL",
     "PIL.Image",
+    "PIL.ImageGrab",
     "cv2",
     "numpy",
     "tkinter",
@@ -233,18 +234,30 @@ LIVE_COMBAT_COLLECT_BINARIES: list[str] = [
     "onnxruntime",
 ]
 
-HEAVY_RUNTIME_EXCLUDES: list[str] = [
+EVAL_SANDBOX_EXCLUDES: list[str] = [
     "llama_cpp",
     "torch",
     "torchvision",
     "torchaudio",
     "ultralytics",
-    "rapidocr_onnxruntime",
-    "onnxruntime",
     "scipy",
     "pandas",
     "matplotlib",
 ]
+HEAVY_RUNTIME_EXCLUDES: list[str] = EVAL_SANDBOX_EXCLUDES
+EVAL_SANDBOX_STRIPPED_GPU_DLL_PREFIXES: tuple[str, ...] = (
+    "onnxruntime_providers_cuda",
+    "onnxruntime_providers_tensorrt",
+    "cublas",
+    "cudnn",
+    "cudart",
+    "cufft",
+    "curand",
+    "cusolver",
+    "cusparse",
+    "nvrtc",
+    "nvinfer",
+)
 
 _SINGLE_MODULE_SETUP_TEMPLATE: str = """from setuptools import Extension, setup
 from Cython.Build import cythonize
@@ -726,8 +739,13 @@ def build_pyinstaller_command(
 
     # 2. Profile-specific CV / OCR / LLM collection vs exclusion
     if spec.exclude_heavy_cv_runtime:
-        for ex in HEAVY_RUNTIME_EXCLUDES:
+        for ex in EVAL_SANDBOX_EXCLUDES:
             cmd.append(f"--exclude-module={ex}")
+        # Bundle lightweight CPU RapidOCR + ONNXRuntime for live YouTube Draft OCR & Onmyoji Badges
+        for dep in ("rapidocr_onnxruntime", "onnxruntime"):
+            cmd.append(f"--hidden-import={dep}")
+        cmd.append("--collect-all=rapidocr_onnxruntime")
+        cmd.append("--collect-binaries=onnxruntime")
     else:
         for dep in LIVE_COMBAT_HIDDEN_IMPORTS:
             cmd.append(f"--hidden-import={dep}")
@@ -881,6 +899,29 @@ def _copy_profile_assets(
     else:
         _remove_path_safe(flag_path)
 
+    # 6. Strip unused CUDA/cuBLAS/TensorRT GPU provider DLLs across all of data/ (~490+ MB saved)
+    if spec.exclude_heavy_cv_runtime:
+        stripped_gpu_dlls: list[str] = []
+        stripped_bytes = 0
+        for r_dir, _, fnames in os.walk(data_dir):
+            for fn in fnames:
+                low_fn = fn.lower()
+                if low_fn.endswith(".dll") and any(
+                    low_fn.startswith(pref) for pref in EVAL_SANDBOX_STRIPPED_GPU_DLL_PREFIXES
+                ):
+                    dll_path = os.path.join(r_dir, fn)
+                    try:
+                        stripped_bytes += os.path.getsize(dll_path)
+                    except OSError:
+                        pass
+                    _remove_path_safe(dll_path)
+                    stripped_gpu_dlls.append(fn)
+        if stripped_gpu_dlls:
+            print(
+                f"   [OK] Stripped unused GPU/CUDA DLLs from eval-sandbox "
+                f"({stripped_bytes / (1024 * 1024):.1f} MB): {sorted(stripped_gpu_dlls)}"
+            )
+
     return bundled_rel_gguf
 
 
@@ -1022,6 +1063,17 @@ def _verify_release_integrity(
         raise AssertionError(f"CRITICAL: win32gui*.pyd missing from bundled {CONTENTS_DIR_NAME}/ directory!")
     if not pywintypes_dlls:
         raise AssertionError(f"CRITICAL: pywintypes*.dll missing from bundled {CONTENTS_DIR_NAME}/ directory!")
+
+    if spec.exclude_heavy_cv_runtime:
+        for _r_dir, _, fnames in os.walk(data_dir):
+            for fn in fnames:
+                low_fn = fn.lower()
+                if low_fn.endswith(".dll") and any(
+                    low_fn.startswith(pref) for pref in EVAL_SANDBOX_STRIPPED_GPU_DLL_PREFIXES
+                ):
+                    raise AssertionError(
+                        f"CRITICAL: Unused GPU/CUDA DLL '{fn}' still present in eval-sandbox bundle!"
+                    )
 
     # 6. Execute live `.exe --smoke-check` subprocess before allowing `.zip` packaging
     print(

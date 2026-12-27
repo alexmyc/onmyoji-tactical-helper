@@ -6,6 +6,8 @@ targeting using the real production engines without requiring the game client, G
 """
 
 import logging
+import threading
+import time
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,14 +18,16 @@ from onmyoji_helper.decision.battle_context import BattleContextBuilder
 from onmyoji_helper.decision.draft_engine import get_recommendation
 from onmyoji_helper.decision.draft_fsm import DraftStateMachine
 from onmyoji_helper.decision.llm_engine import TacticalEngine
-from onmyoji_helper.domain.models import DraftPhase, OperatingMode
+from onmyoji_helper.domain.models import DraftPhase, OperatingMode, PipelineTelemetrySnapshot
 from onmyoji_helper.domain.public_demo_data import (
     format_bilingual_list,
     format_bilingual_token,
 )
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
+from onmyoji_helper.infra.capture_engine import CaptureEngine
 from onmyoji_helper.ui.main_window import OnmyojiHelperUI
 from onmyoji_helper.ui.tactical_panel import AITacticalUI
+from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -517,7 +521,10 @@ class DemoSandboxController:
 
 
 class DemoSandboxWindow:
-    """Interactive dark-mode Toplevel controller driving `OnmyojiHelperUI` and `AITacticalUI`."""
+    """Interactive dark-mode controller supporting both Offline Scenarios and Live Window Capture."""
+
+    DEFAULT_LIVE_MY_DRAFT: tuple[str, ...] = ("葛", "帝", "骷", "閻", "連")
+    DEFAULT_LIVE_OPP_DRAFT: tuple[str, ...] = ("玲", "SP桃", "葛", "酒吞", "季")
 
     def __init__(
         self,
@@ -530,11 +537,32 @@ class DemoSandboxWindow:
     ) -> None:
         self.root: tk.Tk = root
         self.ui_app: OnmyojiHelperUI = ui_app
+        self.compiled_dbs: dict[str, dict[str, Any]] = compiled_dbs
+        self.repository: ShikigamiRepository = repository
         self.demo_mode: bool = demo_mode
         self._on_close_callback: Callable[[], None] | None = on_close_callback
         self.controller: DemoSandboxController = DemoSandboxController(compiled_dbs, repository)
         self.auto_playing: bool = False
         self._after_id: str | None = None
+        self._pick_after_id: str | None = None
+
+        # Dual-source state (`"offline"` vs `"live"`)
+        self.source_mode: str = "offline"
+        self._live_running: bool = False
+        self._live_stop_event: threading.Event = threading.Event()
+        self._live_thread: threading.Thread | None = None
+        self._live_mode: str = OperatingMode.GREEN.value
+        self._live_window_choices: dict[str, tuple[int, str]] = {}
+        self._selected_win_var: tk.StringVar = tk.StringVar(value="(Click Refresh to list windows)")
+        self._bound_hwnd: int = 0
+        self._bound_title: str = ""
+        self._live_tactical_mgr: Any = None
+        self._live_mode_ctrl: Any = None
+        self._live_last_snapshot: PipelineTelemetrySnapshot = PipelineTelemetrySnapshot(
+            mode="green",
+            frame_ms=0.0,
+            vision_backend="Built-in Offline Scenarios",
+        )
 
         self.window: tk.Toplevel = tk.Toplevel(root)
         self.window.title("Onmyoji Tactical Helper — Interactive Match Sandbox (--demo)")
@@ -542,8 +570,9 @@ class DemoSandboxWindow:
         self.window.attributes("-topmost", True)
         self.window.resizable(False, False)
 
-        # Position MainWindow (top-right), AITacticalUI (bottom-right), and Offline Demo (top-left/center)
+        # Position MainWindow (top-right), AITacticalUI (bottom-right), and Sandbox (top-left/center)
         screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
         right_x = max(580, screen_w - 555)
         self.root.geometry(f"520x535+{right_x}+40")
         if self.demo_mode:
@@ -552,23 +581,28 @@ class DemoSandboxWindow:
         self.ai_panel: AITacticalUI = AITacticalUI(
             self.root,
             close_callback=self._on_ai_panel_closed,
+            show_telemetry_strip=True,
         )
         if self.demo_mode:
             self.ai_panel.window.title("AI Tactical Advisor — Offline Demo")
-        self.ai_panel.window.geometry(f"520x310+{right_x}+595")
+        self.ai_panel.window.geometry(f"520x325+{right_x}+595")
 
         left_x = max(25, right_x - 600)
-        self.window.geometry(f"575x650+{left_x}+40")
+        win_h = min(745, max(620, screen_h - 60))
+        self.window.geometry(f"575x{win_h}+{left_x}+30")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
 
         self.h_font = font.Font(family="Segoe UI", size=12, weight="bold")
         self.sub_font = font.Font(family="Segoe UI", size=9)
         self.btn_font = font.Font(family="Segoe UI", size=9, weight="bold")
         self.mono_font = font.Font(family="Consolas", size=9)
+        self.telem_font = font.Font(family="Consolas", size=8)
 
         self._scenario_btns: list[tk.Button] = []
         self._mode_btns: dict[str, tk.Button] = {}
+        self._source_btns: dict[str, tk.Button] = {}
         self._build_widgets()
+        self.refresh_window_list()
         if self.demo_mode or self.ui_app.mode_change_callback is None:
             self._attach_main_window_hooks()
         self.apply_result(self.controller.select_scenario(0))
@@ -584,7 +618,8 @@ class DemoSandboxWindow:
             def _demo_on_ban_changed(selected: str) -> None:
                 orig_on_ban(selected)
                 self._stop_autoplay()
-                self.apply_result(self.controller.set_active_playbook(selected))
+                if self.source_mode == "offline":
+                    self.apply_result(self.controller.set_active_playbook(selected))
 
             def _make_pb_cmd(val: str) -> Callable[[], None]:
                 def _run() -> None:
@@ -600,8 +635,12 @@ class DemoSandboxWindow:
 
     def on_mode_requested(self, target_mode: str) -> None:
         """Handles mode switches triggered either from `MainWindow`'s status dot or Sandbox buttons."""
+        mode_val = target_mode.value if isinstance(target_mode, OperatingMode) else str(target_mode).lower()
         self._stop_autoplay()
-        self.apply_result(self.controller.switch_demo_mode(target_mode))
+        if self.source_mode == "live":
+            self._apply_live_mode(mode_val)
+            return
+        self.apply_result(self.controller.switch_demo_mode(mode_val))
 
     def _on_ai_panel_closed(self) -> None:
         pass
@@ -613,19 +652,30 @@ class DemoSandboxWindow:
             return False
 
     def _ensure_ai_panel(self) -> None:
+        if self.source_mode == "live" and self._live_running and self._live_mode in (
+            OperatingMode.YELLOW.value,
+            OperatingMode.RED.value,
+        ):
+            return
         if not self.ai_panel.winfo_exists():
             screen_w = self.root.winfo_screenwidth()
             right_x = max(580, screen_w - 555)
-            self.ai_panel = AITacticalUI(self.root, close_callback=self._on_ai_panel_closed)
-            self.ai_panel.window.geometry(f"520x310+{right_x}+605")
+            self.ai_panel = AITacticalUI(
+                self.root,
+                close_callback=self._on_ai_panel_closed,
+                show_telemetry_strip=True,
+            )
+            if self.demo_mode:
+                self.ai_panel.window.title("AI Tactical Advisor — Offline Demo")
+            self.ai_panel.window.geometry(f"520x325+{right_x}+595")
 
     def _build_widgets(self) -> None:
         header = tk.Frame(self.window, bg="#1C1C1E")
-        header.pack(fill=tk.X, padx=14, pady=(14, 8), ipadx=8, ipady=8)
+        header.pack(fill=tk.X, padx=14, pady=(10, 6), ipadx=8, ipady=6)
 
         tk.Label(
             header,
-            text="🧪 Offline Interactive Match Sandbox (No Game / No .env Needed)",
+            text="🧪 Evaluation Sandbox (Offline Scenarios + Live Window Capture)",
             bg="#1C1C1E",
             fg="#4CC2FF",
             font=self.h_font,
@@ -633,24 +683,115 @@ class DemoSandboxWindow:
         tk.Label(
             header,
             text=(
-                "Drives the real DraftStateMachine, XMind Counter-Tree, TargetSelector & TacticalEngine.\n"
-                "Watch the live Chinese Draft UI (top-right) and AI Tactical Panel (bottom-right) react!"
+                "Test built-in scenarios OR attach a Chrome/Edge YouTube Onmyoji PvP window.\n"
+                "Virtual Red Mode renders HUD & Virtual Click Reticles with 0 OS physical clicks."
             ),
             bg="#1C1C1E",
             fg="#AEAEB2",
             font=self.sub_font,
             justify="left",
-        ).pack(anchor="w", padx=10, pady=(4, 0))
+        ).pack(anchor="w", padx=10, pady=(2, 0))
+
+        # Source Toggle Bar (Built-in Offline Scenarios vs Live Window Capture)
+        src_bar = tk.Frame(self.window, bg="#121212")
+        src_bar.pack(fill=tk.X, padx=14, pady=(0, 4))
+
+        def _make_source_cmd(src_k: str) -> Callable[[], None]:
+            return lambda: self.switch_source(src_k)
+
+        for s_key, s_label in (
+            ("offline", "📦 Built-in Offline Scenarios"),
+            ("live", "🎥 Live Window Capture (YouTube / Video)"),
+        ):
+            btn = tk.Button(
+                src_bar,
+                text=s_label,
+                bg="#2C3E50" if s_key == "offline" else "#1C1C1E",
+                fg="#4CC2FF" if s_key == "offline" else "#F5F5F7",
+                activebackground="#2C2C2E",
+                activeforeground="#FFFFFF",
+                font=self.btn_font,
+                relief=tk.FLAT,
+                cursor="hand2",
+                command=_make_source_cmd(s_key),
+            )
+            btn.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2, ipady=4)
+            self._source_btns[s_key] = btn
+
+        # Live Window Capture Controls Frame
+        self.live_frame = tk.Frame(
+            self.window, bg="#1C1C1E", highlightbackground="#2C2C2E", highlightthickness=1
+        )
+        self.live_frame.pack(fill=tk.X, padx=14, pady=(2, 6), ipadx=6, ipady=4)
+
+        win_row = tk.Frame(self.live_frame, bg="#1C1C1E")
+        win_row.pack(fill=tk.X, padx=8, pady=(4, 2))
+        tk.Label(
+            win_row, text="Target Window:", bg="#1C1C1E", fg="#AEAEB2", font=self.sub_font
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.win_menu = tk.OptionMenu(win_row, self._selected_win_var, "(None)")
+        self.win_menu.config(
+            bg="#2C2C2E",
+            fg="#F5F5F7",
+            activebackground="#3A3A3C",
+            activeforeground="#FFFFFF",
+            highlightthickness=0,
+            bd=0,
+            relief=tk.FLAT,
+            font=self.sub_font,
+            width=36,
+            anchor="w",
+        )
+        self.win_menu["menu"].config(bg="#1C1C1E", fg="#F5F5F7", font=self.sub_font)
+        self.win_menu.pack(side=tk.LEFT, expand=True, fill=tk.X)
+
+        live_btn_row = tk.Frame(self.live_frame, bg="#1C1C1E")
+        live_btn_row.pack(fill=tk.X, padx=8, pady=(2, 4))
+        self.btn_refresh_win = tk.Button(
+            live_btn_row,
+            text="↻ Refresh",
+            bg="#2C2C2E",
+            fg="#F5F5F7",
+            font=self.sub_font,
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=self.refresh_window_list,
+        )
+        self.btn_refresh_win.pack(side=tk.LEFT, padx=(0, 4), ipadx=6, ipady=2)
+
+        self.btn_pick_fg = tk.Button(
+            live_btn_row,
+            text="🎯 Pick Foreground (3s)",
+            bg="#2C2C2E",
+            fg="#64D2FF",
+            font=self.sub_font,
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=self.start_foreground_pick_countdown,
+        )
+        self.btn_pick_fg.pack(side=tk.LEFT, padx=4, ipadx=6, ipady=2)
+
+        self.btn_live_toggle = tk.Button(
+            live_btn_row,
+            text="▶ Start Live Capture",
+            bg="#0A84FF",
+            fg="#FFFFFF",
+            font=self.btn_font,
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=self.toggle_live_capture,
+        )
+        self.btn_live_toggle.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=(4, 0), ipady=2)
 
         scen_frame = tk.Frame(self.window, bg="#121212")
-        scen_frame.pack(fill=tk.X, padx=14, pady=4)
+        scen_frame.pack(fill=tk.X, padx=14, pady=2)
         tk.Label(
             scen_frame,
-            text="SELECT ENGINEERING SCENARIO:",
+            text="SELECT OFFLINE SCENARIO:",
             bg="#121212",
             fg="#8E8E93",
             font=self.btn_font,
-        ).pack(anchor="w", pady=(0, 4))
+        ).pack(anchor="w", pady=(0, 2))
 
         def _make_scenario_cmd(scen_idx: int) -> Callable[[], None]:
             return lambda: self._on_select_scenario(scen_idx)
@@ -669,11 +810,11 @@ class DemoSandboxWindow:
                 cursor="hand2",
                 command=_make_scenario_cmd(idx),
             )
-            btn.pack(fill=tk.X, pady=2, ipady=4)
+            btn.pack(fill=tk.X, pady=1, ipady=3)
             self._scenario_btns.append(btn)
 
         ctrl_frame = tk.Frame(self.window, bg="#121212")
-        ctrl_frame.pack(fill=tk.X, padx=14, pady=8)
+        ctrl_frame.pack(fill=tk.X, padx=14, pady=5)
 
         self.btn_next = tk.Button(
             ctrl_frame,
@@ -687,7 +828,7 @@ class DemoSandboxWindow:
             cursor="hand2",
             command=self._on_next_clicked,
         )
-        self.btn_next.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 5), ipady=6)
+        self.btn_next.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 5), ipady=5)
 
         self.btn_auto = tk.Button(
             ctrl_frame,
@@ -701,7 +842,7 @@ class DemoSandboxWindow:
             cursor="hand2",
             command=self.toggle_autoplay,
         )
-        self.btn_auto.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=5, ipady=6)
+        self.btn_auto.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=5, ipady=5)
 
         self.btn_reset = tk.Button(
             ctrl_frame,
@@ -715,13 +856,13 @@ class DemoSandboxWindow:
             cursor="hand2",
             command=self._on_reset_clicked,
         )
-        self.btn_reset.pack(side=tk.LEFT, ipadx=14, padx=(5, 0), ipady=6)
+        self.btn_reset.pack(side=tk.LEFT, ipadx=14, padx=(5, 0), ipady=5)
 
         mode_bar = tk.Frame(self.window, bg="#121212")
-        mode_bar.pack(fill=tk.X, padx=14, pady=(0, 6))
+        mode_bar.pack(fill=tk.X, padx=14, pady=(0, 5))
         tk.Label(
             mode_bar,
-            text="MODE PREVIEW (or click status dot on Main Window):",
+            text="MODE:",
             bg="#121212",
             fg="#8E8E93",
             font=self.sub_font,
@@ -733,7 +874,7 @@ class DemoSandboxWindow:
         for m_key, m_label, m_fg in (
             (OperatingMode.GREEN.value, "🟢 Green", "#34C759"),
             (OperatingMode.YELLOW.value, "🟡 Yellow", "#FFCC00"),
-            (OperatingMode.RED.value, "🔴 Red", "#FF453A"),
+            (OperatingMode.RED.value, "🔴 Red (Virtual · 0 Clicks)", "#FF453A"),
         ):
             m_btn = tk.Button(
                 mode_bar,
@@ -760,20 +901,20 @@ class DemoSandboxWindow:
             justify="left",
             anchor="w",
             padx=10,
-            pady=8,
+            pady=6,
         )
-        self.lbl_headline.pack(fill=tk.X, padx=14, pady=(2, 6))
+        self.lbl_headline.pack(fill=tk.X, padx=14, pady=(2, 4))
 
         log_box = tk.Frame(self.window, bg="#1C1C1E", highlightbackground="#3A3A3C", highlightthickness=1)
-        log_box.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 14))
+        log_box.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 6))
 
         tk.Label(
             log_box,
-            text="LIVE ENGINE TELEMETRY (ENGLISH INSPECTOR):",
+            text="LIVE ENGINE TELEMETRY:",
             bg="#1C1C1E",
             fg="#8E8E93",
             font=self.btn_font,
-        ).pack(anchor="w", padx=10, pady=(8, 2))
+        ).pack(anchor="w", padx=10, pady=(6, 2))
 
         self.lbl_telemetry = tk.Label(
             log_box,
@@ -785,7 +926,387 @@ class DemoSandboxWindow:
             justify="left",
             anchor="nw",
         )
-        self.lbl_telemetry.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
+        self.lbl_telemetry.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 6))
+
+        # Restrained Pipeline Telemetry Strip
+        telem_strip = tk.Frame(
+            self.window, bg="#161618", highlightbackground="#2C2C2E", highlightthickness=1
+        )
+        telem_strip.pack(fill=tk.X, padx=14, pady=(0, 10))
+        self.lbl_strip_top = tk.Label(
+            telem_strip,
+            text="Mode: GREEN | Frame: 0.0 ms | Vision: Built-in Offline Scenarios",
+            bg="#161618",
+            fg="#64D2FF",
+            font=self.telem_font,
+            anchor="w",
+            justify="left",
+        )
+        self.lbl_strip_top.pack(fill=tk.X, padx=8, pady=(3, 1))
+        self.lbl_strip_bot = tk.Label(
+            telem_strip,
+            text="Isolation: Deterministic Rule Plan != Advisory Text | Guardrails: Zero-Log | No Credentials | Virtual Input",
+            bg="#161618",
+            fg="#8E8E93",
+            font=self.telem_font,
+            anchor="w",
+            justify="left",
+        )
+        self.lbl_strip_bot.pack(fill=tk.X, padx=8, pady=(0, 3))
+
+    def _update_telemetry_strip(self, snapshot: PipelineTelemetrySnapshot) -> None:
+        self._live_last_snapshot = snapshot
+        if not self.winfo_exists():
+            return
+        turn_s = "My Turn" if snapshot.is_my_turn else "Waiting"
+        self.lbl_strip_top.config(
+            text=(
+                f"Mode: {snapshot.mode.upper()} | Frame: {snapshot.frame_ms:.1f} ms | "
+                f"Vision: {snapshot.vision_backend} | Turn: {turn_s}"
+            )
+        )
+        self.lbl_strip_bot.config(
+            text=(
+                f"Isolation: {snapshot.decision_isolation} | "
+                f"Guard: {snapshot.guardrails} (V:{snapshot.virtual_clicks} P:{snapshot.physical_clicks})"
+            )
+        )
+        if self.ai_panel.winfo_exists():
+            self.ai_panel.update_telemetry(snapshot)
+
+    def refresh_window_list(self) -> None:
+        """Populates desktop windows via `CaptureEngine.list_capturable_windows()`."""
+        wins = CaptureEngine.list_capturable_windows()
+        self._live_window_choices.clear()
+        menu = self.win_menu["menu"]
+        menu.delete(0, "end")
+
+        if not wins:
+            label = "(No external windows detected — open Chrome/YouTube)"
+            self._selected_win_var.set(label)
+            menu.add_command(label=label, command=lambda lbl=label: self._selected_win_var.set(lbl))
+            return
+
+        labels: list[str] = []
+        for hwnd, title in wins:
+            short_title = title if len(title) <= 46 else f"{title[:43]}..."
+            label = f"{short_title} (#{hwnd})"
+            self._live_window_choices[label] = (hwnd, title)
+            labels.append(label)
+            menu.add_command(label=label, command=lambda lbl=label: self._on_window_selected(lbl))
+
+        if self._selected_win_var.get() not in self._live_window_choices:
+            self._on_window_selected(labels[0])
+
+    def _on_window_selected(self, label: str) -> None:
+        self._selected_win_var.set(label)
+        info = self._live_window_choices.get(label)
+        if info is not None:
+            self._bound_hwnd, self._bound_title = info
+            if self._live_tactical_mgr is not None:
+                self._live_tactical_mgr.set_bound_window_title(self._bound_title)
+
+    def start_foreground_pick_countdown(self, remaining: int = 3) -> None:
+        """Gives HR 3 seconds to focus the YouTube/browser window, then captures its HWND."""
+        if not self.winfo_exists():
+            return
+        if self._pick_after_id is not None:
+            try:
+                self.root.after_cancel(self._pick_after_id)
+            except Exception:
+                pass
+            self._pick_after_id = None
+
+        if remaining > 0:
+            self.btn_pick_fg.config(text=f"🎯 Focus Target ({remaining}s)...")
+            self._pick_after_id = self.root.after(
+                1000, lambda: self.start_foreground_pick_countdown(remaining - 1)
+            )
+            return
+
+        self.btn_pick_fg.config(text="🎯 Pick Foreground (3s)")
+        picked = CaptureEngine.get_foreground_capturable_window()
+        self.refresh_window_list()
+        if picked is not None:
+            hwnd, title = picked
+            short_t = title if len(title) <= 46 else f"{title[:43]}..."
+            label = f"{short_t} (#{hwnd})"
+            self._live_window_choices[label] = (hwnd, title)
+            self._on_window_selected(label)
+            self.lbl_headline.config(text=f"[Live Target Bound] {short_t} (hwnd={hwnd})")
+            self.switch_source("live")
+        else:
+            self.lbl_headline.config(
+                text="[Pick Foreground] Focus an external YouTube/video window during the 3s countdown."
+            )
+
+    def switch_source(self, source_key: str) -> None:
+        """Switches between built-in offline scenarios and live YouTube/video window capture."""
+        if source_key not in ("offline", "live"):
+            return
+        self._stop_autoplay()
+        if source_key == "offline" and self._live_running:
+            self.stop_live_capture()
+        self.source_mode = source_key
+        for k, b in self._source_btns.items():
+            b.config(
+                bg="#2C3E50" if k == source_key else "#1C1C1E",
+                fg="#4CC2FF" if k == source_key else "#F5F5F7",
+            )
+        if source_key == "offline":
+            self.ui_app.mode_change_callback = self.on_mode_requested
+            self.apply_result(self.controller.select_scenario(self.controller.scenario_idx))
+        else:
+            self.refresh_window_list()
+            self.lbl_headline.config(
+                text="[Live Capture Ready] Select a Chrome/YouTube window & click 'Start Live Capture'."
+            )
+            self.lbl_telemetry.config(
+                text=(
+                    "• Select the browser window playing an Onmyoji PvP video (16:9).\n"
+                    "• Click 'Start Live Capture', then switch Green / Yellow / Red (Virtual).\n"
+                    "• Virtual Red Mode enforces 0 OS physical clicks while showing HUD & Action Logs."
+                )
+            )
+
+    def toggle_live_capture(self) -> None:
+        if self._live_running:
+            self.stop_live_capture()
+        else:
+            self.start_live_capture()
+
+    def _ensure_live_controllers(self) -> None:
+        if self._live_tactical_mgr is not None and self._live_mode_ctrl is not None:
+            return
+        from onmyoji_helper.app.battle_coordinator import AITacticalManager
+        from onmyoji_helper.app.mode_controller import ModeController
+
+        def _on_telemetry(snap: PipelineTelemetrySnapshot) -> None:
+            if self.winfo_exists():
+                try:
+                    self.root.after(0, lambda: self._update_telemetry_strip(snap))
+                except Exception:
+                    pass
+
+        self._live_tactical_mgr = AITacticalManager(
+            repository=self.repository,
+            engine_factory=lambda: TacticalEngine(force_rule_only=True),
+            sandbox_mode=True,
+            telemetry_callback=_on_telemetry,
+        )
+        self._live_mode_ctrl = ModeController(self._live_tactical_mgr)
+        self._live_mode_ctrl.set_ui_app(self.ui_app)
+
+    def start_live_capture(self) -> None:
+        """Attaches `DraftOcrScanner` + `AITacticalManager(sandbox_mode=True)` to the chosen window."""
+        self.switch_source("live")
+        info = self._live_window_choices.get(self._selected_win_var.get())
+        if info is None:
+            self.refresh_window_list()
+            info = self._live_window_choices.get(self._selected_win_var.get())
+        if info is None:
+            self.lbl_headline.config(
+                text="[Live Error] No capturable browser/video window found. Open YouTube first."
+            )
+            return
+
+        hwnd, title = info
+        self._bound_hwnd = hwnd
+        self._bound_title = title
+        self._ensure_live_controllers()
+        self._live_tactical_mgr.set_bound_window_title(title)
+
+        self._live_running = True
+        self._live_stop_event.clear()
+        self._live_mode = OperatingMode.GREEN.value
+        self.ui_app.set_mode_ui(OperatingMode.GREEN.value)
+        self.btn_live_toggle.config(text="⏹ Stop Live Capture", bg="#FF453A")
+        for mk, mb in self._mode_btns.items():
+            mb.config(bg="#2C3E50" if mk == OperatingMode.GREEN.value else "#1C1C1E")
+
+        self.lbl_headline.config(text=f"[Live Green Mode] Capturing '{title[:44]}' (hwnd={hwnd})...")
+        self._live_thread = threading.Thread(
+            target=self._live_capture_worker,
+            args=(hwnd, title),
+            name="SandboxLiveCaptureWorker",
+            daemon=True,
+        )
+        self._live_thread.start()
+
+    def stop_live_capture(self) -> None:
+        """Cleanly halts live window capture, HUD overlays, and tactical background loops."""
+        self._live_running = False
+        self._live_stop_event.set()
+        if self._live_tactical_mgr is not None:
+            try:
+                self._live_tactical_mgr.close_ui_sync(unload_models=True)
+            except Exception as exc:
+                logger.debug(f"[DemoSandbox] Live tactical stop note: {exc}")
+        if self._live_mode_ctrl is not None:
+            self._live_mode_ctrl.clear_draft_data()
+            self._live_mode_ctrl.current_mode = OperatingMode.GREEN.value
+        if self._live_thread is not None and self._live_thread.is_alive():
+            self._live_thread.join(timeout=1.5)
+        self._live_thread = None
+        if self.winfo_exists():
+            self.btn_live_toggle.config(text="▶ Start Live Capture", bg="#0A84FF")
+            for mk, mb in self._mode_btns.items():
+                mb.config(bg="#2C3E50" if mk == OperatingMode.GREEN.value else "#1C1C1E")
+
+    def _apply_live_mode(self, target_mode: str) -> None:
+        if not self._live_running:
+            self.start_live_capture()
+            if not self._live_running:
+                return
+
+        self._ensure_live_controllers()
+        self._live_mode = target_mode
+        for mk, mb in self._mode_btns.items():
+            mb.config(bg="#2C3E50" if mk == target_mode else "#1C1C1E")
+
+        if target_mode == OperatingMode.GREEN.value:
+            self._live_mode_ctrl.set_mode(OperatingMode.GREEN.value)
+            self._ensure_ai_panel()
+            self.lbl_headline.config(
+                text=f"[Live Green Mode] Draft OCR only on '{self._bound_title[:42]}' (0 HUD, 0 clicks)"
+            )
+            return
+
+        # Prevent dual AI Tactical panels when AITacticalManager takes over presentation
+        if self.ai_panel.winfo_exists():
+            self.ai_panel.destroy()
+
+        if self._live_mode_ctrl.saved_draft_data is None:
+            self._live_mode_ctrl.update_saved_draft(
+                self.root,
+                list(self.DEFAULT_LIVE_MY_DRAFT),
+                list(self.DEFAULT_LIVE_OPP_DRAFT),
+                self._bound_hwnd,
+            )
+            self.ui_app.update_info(
+                "不相",
+                list(self.DEFAULT_LIVE_OPP_DRAFT),
+                list(self.DEFAULT_LIVE_MY_DRAFT),
+                ["【武運亨通，旗開得勝】"],
+                [],
+                f"Live Sandbox · {self._bound_title[:24]}",
+            )
+
+        self._live_tactical_mgr.set_bound_window_title(self._bound_title)
+        self._live_mode_ctrl.set_mode(target_mode)
+        if target_mode == OperatingMode.YELLOW.value:
+            self.lbl_headline.config(
+                text=f"[Live Yellow Mode] Advisor only on '{self._bound_title[:38]}' (0 HUD, 0 clicks)"
+            )
+        else:
+            self.lbl_headline.config(
+                text=f"[Live Virtual Red] HUD + Click Reticle active on '{self._bound_title[:32]}' (0 OS clicks)"
+            )
+
+    def _live_capture_worker(self, hwnd: int, title: str) -> None:
+        clicker = CaptureEngine()
+        scanner = DraftOcrScanner(known_tokens=self.repository.known_ocr_tokens)
+        fsm = DraftStateMachine()
+        last_synced: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+
+        while self._live_running and not self._live_stop_event.is_set():
+            if self._live_mode != OperatingMode.GREEN.value:
+                self._live_stop_event.wait(0.5)
+                continue
+
+            t0 = time.perf_counter()
+            frame = clicker.capture_frame(
+                hwnd,
+                need_gray=True,
+                window_title=title,
+                allow_dwm_fallback=True,
+                allow_video_viewport_crop=True,
+            )
+            if frame is None:
+                self._live_stop_event.wait(0.6)
+                continue
+
+            selected_sys = self.ui_app.get_selected_system()
+            sys_entry = self.compiled_dbs.get(selected_sys) or next(iter(self.compiled_dbs.values()))
+            active_db = sys_entry["db"]
+            my_ban = str(sys_entry["my_ban"])
+
+            ocr_opp, ocr_my, _ = scanner.scan_draft_rois(
+                screen_color=frame.bgr,
+                screen_gray=frame.gray,
+                is_active_state=fsm.is_active_phase,
+                has_locked_opp_ban=(fsm.remembered_opp_ban is not None),
+                in_battle_five_picks=fsm.has_triggered_five_picks,
+                ally_picks_complete=(len(fsm.my_draft) >= 5),
+            )
+            snapshot, skip_ui = fsm.step(
+                ocr_opp=ocr_opp,
+                ocr_my=ocr_my,
+                sorted_full_to_short=self.repository.sorted_full_to_short,
+                my_ban=my_ban,
+                is_combat_active=False,
+                multi_char_shorts=self.repository.sorted_multi_shorts,
+            )
+            frame_ms = (time.perf_counter() - t0) * 1000.0
+
+            vision_desc = "RapidOCR (CPU)" if scanner.is_ocr_available else "Weightless Geometric/CV"
+            telem = PipelineTelemetrySnapshot(
+                mode="green",
+                frame_ms=float(frame_ms),
+                vision_backend=vision_desc,
+                target_window=title,
+                is_my_turn=False,
+                virtual_clicks=0,
+                physical_clicks=0,
+            )
+            if self.winfo_exists():
+                try:
+                    def _push_telem(s: PipelineTelemetrySnapshot = telem) -> None:
+                        self._update_telemetry_strip(s)
+
+                    self.root.after(0, _push_telem)
+                except Exception:
+                    pass
+
+            if not skip_ui and snapshot.opp_ban:
+                recs, preds, mtype = get_recommendation(
+                    db=active_db,
+                    current_ban=f"Ban{snapshot.opp_ban}",
+                    opp_draft=snapshot.opp_draft,
+                    my_draft=snapshot.my_draft,
+                    my_ban=my_ban,
+                )
+
+                def _make_draft_push(
+                    ob: str | None,
+                    od: list[str],
+                    md: list[str],
+                    r: list[str],
+                    p: list[str],
+                    mt: str,
+                ) -> Callable[[], None]:
+                    return lambda: self.ui_app.update_info(ob, od, md, r, p, mt)
+
+                self.root.after(
+                    0,
+                    _make_draft_push(
+                        snapshot.opp_ban,
+                        list(snapshot.opp_draft),
+                        list(snapshot.my_draft),
+                        recs,
+                        preds,
+                        mtype,
+                    ),
+                )
+                cur_sig = (tuple(snapshot.my_draft), tuple(snapshot.opp_draft))
+                if (snapshot.just_completed_five_picks or len(snapshot.my_draft) == 5) and cur_sig != last_synced:
+                    last_synced = cur_sig
+                    self._live_tactical_mgr.capture_draft_templates(frame.bgr, snapshot.my_draft)
+                    self._live_mode_ctrl.update_saved_draft(
+                        self.root, list(snapshot.my_draft), list(snapshot.opp_draft), hwnd
+                    )
+
+            self._live_stop_event.wait(0.55)
 
     def apply_result(self, res: SandboxStepResult) -> None:
         """Pushes step output to `OnmyojiHelperUI`, `AITacticalUI`, and the telemetry inspector."""
@@ -815,16 +1336,35 @@ class DemoSandboxWindow:
         self.lbl_headline.config(text=step_badge)
         self.lbl_telemetry.config(text="\n".join(f"• {line}" for line in res.telemetry_lines))
 
+        snap = PipelineTelemetrySnapshot(
+            mode=("virtual_red" if res.mode == OperatingMode.RED.value else res.mode),
+            frame_ms=2.3,
+            vision_backend="Built-in Offline Scenarios",
+            is_my_turn=(res.scenario_index == 3),
+            virtual_clicks=(1 if res.mode == OperatingMode.RED.value else 0),
+            physical_clicks=0,
+        )
+        self._update_telemetry_strip(snap)
+
     def _on_select_scenario(self, idx: int) -> None:
         self._stop_autoplay()
+        if self.source_mode == "live":
+            self.switch_source("offline")
         self.apply_result(self.controller.select_scenario(idx))
 
     def _on_next_clicked(self) -> None:
         self._stop_autoplay()
+        if self.source_mode == "live":
+            self.switch_source("offline")
         self.step_once()
 
     def _on_reset_clicked(self) -> None:
         self._stop_autoplay()
+        if self.source_mode == "live":
+            if self._live_mode_ctrl is not None:
+                self._live_mode_ctrl.clear_draft_data()
+            self._apply_live_mode(OperatingMode.GREEN.value)
+            return
         self.apply_result(self.controller.reset())
 
     def step_once(self) -> SandboxStepResult:
@@ -833,6 +1373,8 @@ class DemoSandboxWindow:
         return res
 
     def toggle_autoplay(self) -> None:
+        if self.source_mode == "live":
+            self.switch_source("offline")
         if self.auto_playing:
             self._stop_autoplay()
         else:
@@ -859,6 +1401,13 @@ class DemoSandboxWindow:
 
     def close(self) -> None:
         self._stop_autoplay()
+        if self._pick_after_id is not None:
+            try:
+                self.root.after_cancel(self._pick_after_id)
+            except Exception:
+                pass
+            self._pick_after_id = None
+        self.stop_live_capture()
         if self.ai_panel.winfo_exists():
             self.ai_panel.destroy()
         if self.winfo_exists():

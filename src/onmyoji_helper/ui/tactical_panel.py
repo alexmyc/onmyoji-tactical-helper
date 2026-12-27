@@ -9,6 +9,7 @@ import math
 import tkinter as tk
 from collections.abc import Callable, Sequence
 
+from onmyoji_helper.domain.models import PipelineTelemetrySnapshot
 from onmyoji_helper.infra.win32_window import (
     WS_EX_NOACTIVATE,
     Rect,
@@ -206,6 +207,7 @@ class AITacticalUI:
         game_hwnd: int = 0,
         avoid_hwnd: int = 0,
         is_red_mode: bool = False,
+        show_telemetry_strip: bool = False,
     ) -> None:
         """Initializes the non-activating Toplevel window, docking outside `game_hwnd` when supplied."""
         self.parent_root: tk.Tk = parent_root
@@ -217,6 +219,7 @@ class AITacticalUI:
         self.window.attributes("-topmost", True)
         self.window.configure(bg="#121212")
         self.close_callback: Callable[[], None] | None = close_callback
+        self.show_telemetry_strip: bool = bool(show_telemetry_strip)
         self._last_docked_game_rect: Rect | None = None
         self._hidden_for_no_space: bool = False
         self._warned_fullscreen_hidden: bool = False
@@ -233,7 +236,7 @@ class AITacticalUI:
             highlightbackground="#FFFFFF",
             highlightthickness=1,
         )
-        self.box_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
+        self.box_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=(15, 6 if self.show_telemetry_strip else 15))
 
         self.lbl_advice: tk.Label = tk.Label(
             self.box_frame,
@@ -246,6 +249,40 @@ class AITacticalUI:
             anchor="nw",
         )
         self.lbl_advice.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+
+        self.telemetry_frame: tk.Frame | None = None
+        self.lbl_telemetry_top: tk.Label | None = None
+        self.lbl_telemetry_bot: tk.Label | None = None
+        if self.show_telemetry_strip:
+            self.telemetry_frame = tk.Frame(
+                self.window,
+                bg="#161618",
+                highlightbackground="#2C2C2E",
+                highlightthickness=1,
+            )
+            self.telemetry_frame.pack(fill=tk.X, padx=15, pady=(0, 10))
+            self.lbl_telemetry_top = tk.Label(
+                self.telemetry_frame,
+                text="Mode: -- | Frame: -- ms | Vision: --",
+                font=("Consolas", 8),
+                fg="#64D2FF",
+                bg="#161618",
+                wraplength=460,
+                justify="left",
+                anchor="w",
+            )
+            self.lbl_telemetry_top.pack(fill=tk.X, padx=8, pady=(4, 1))
+            self.lbl_telemetry_bot = tk.Label(
+                self.telemetry_frame,
+                text="Isolation: Deterministic Rule Plan != Advisory Text | Guard: Zero-Log | No Credentials | Virtual Input",
+                font=("Consolas", 8),
+                fg="#8E8E93",
+                bg="#161618",
+                wraplength=460,
+                justify="left",
+                anchor="w",
+            )
+            self.lbl_telemetry_bot.pack(fill=tk.X, padx=8, pady=(0, 4))
 
         if game_hwnd:
             self.dock_outside_game(
@@ -353,6 +390,10 @@ class AITacticalUI:
         th = max(MIN_PANEL_HEIGHT, ty2 - ty1)
 
         self.lbl_advice.config(wraplength=max(160, tw - 76))
+        if self.lbl_telemetry_top is not None:
+            self.lbl_telemetry_top.config(wraplength=max(180, tw - 56))
+        if self.lbl_telemetry_bot is not None:
+            self.lbl_telemetry_bot.config(wraplength=max(180, tw - 56))
         # Seed approximate Tk client geometry first so Tk's layout mirrors the target outer dimensions,
         # then snap exact outer Win32 bounds via SetWindowPos.
         approx_cw = max(220, tw - 20)
@@ -392,6 +433,31 @@ class AITacticalUI:
                 self.lbl_advice.config(text=advice_text)
         except Exception as exc:
             logger.debug(f"[AITacticalUI] Advice label update skipped: {exc}")
+
+    def update_telemetry(self, snapshot: PipelineTelemetrySnapshot) -> None:
+        """Updates the compact pipeline telemetry strip when enabled."""
+        if not self.show_telemetry_strip:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            if self.lbl_telemetry_top is not None:
+                turn_txt = "My Turn" if snapshot.is_my_turn else "Waiting"
+                self.lbl_telemetry_top.config(
+                    text=(
+                        f"Mode: {snapshot.mode.upper()} | Frame: {snapshot.frame_ms:.1f} ms | "
+                        f"Vision: {snapshot.vision_backend} | Turn: {turn_txt}"
+                    )
+                )
+            if self.lbl_telemetry_bot is not None:
+                self.lbl_telemetry_bot.config(
+                    text=(
+                        f"Isolation: {snapshot.decision_isolation} | "
+                        f"Guard: {snapshot.guardrails} (V:{snapshot.virtual_clicks} P:{snapshot.physical_clicks})"
+                    )
+                )
+        except Exception as exc:
+            logger.debug(f"[AITacticalUI] Telemetry update skipped: {exc}")
 
     def reset_to_blank(self) -> None:
         """Clears the tactical advice text."""

@@ -157,10 +157,10 @@ def test_demo_sandbox_controller_all_four_scenarios() -> None:
 
 
 def test_version_consistency_and_cross_platform_demo_smoke() -> None:
-    """Ensures `__version__ == '2.0.2'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
+    """Ensures `__version__ == '2.1.0'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
     root_dir = Path(__file__).resolve().parent.parent
     pyproject_data = tomllib.loads((root_dir / "pyproject.toml").read_text(encoding="utf-8"))
-    assert onmyoji_helper.__version__ == "2.0.2"
+    assert onmyoji_helper.__version__ == "2.1.0"
     assert pyproject_data["project"]["version"] == onmyoji_helper.__version__
 
     # Simulate a clean Linux / cross-platform machine (blocking pywin32, pygetwindow, YOLO, Torch, OCR, LLM)
@@ -400,8 +400,18 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
             "urllib3",
             "certifi",
             "PIL",
+            "PIL.ImageGrab",
         ):
             assert f"--hidden-import={req_common}" in joined, f"Missing {req_common} in {prof_key}"
+
+        if prof_key == "eval-sandbox":
+            assert "--hidden-import=rapidocr_onnxruntime" in joined
+            assert "--hidden-import=onnxruntime" in joined
+            assert "--collect-all=rapidocr_onnxruntime" in joined
+            assert "--collect-binaries=onnxruntime" in joined
+            assert "--exclude-module=ultralytics" in joined
+            assert "--exclude-module=torch" in joined
+            assert "--exclude-module=llama_cpp" in joined
 
         if prof_key in ("hardened-full", "hardened-lite", "standard-full"):
             for req_cv in ("ultralytics", "rapidocr_onnxruntime", "onnxruntime", "torch", "torchvision"):

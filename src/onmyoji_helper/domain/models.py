@@ -158,6 +158,40 @@ class LLMAdviceResult:
     is_fallback: bool = False
 
 
+@dataclass(frozen=True)
+class VirtualActionRecord:
+    """Recorded Virtual Red Mode action preview emitted when physical input is blocked."""
+
+    timestamp: float
+    actor_name: str
+    active_slot: str | None
+    chosen_skill: str
+    skill_scope: str
+    target_slot: str | None
+    target_name: str
+    target_is_enemy: bool
+    skill_img_pos: tuple[float, float]
+    target_img_pos: tuple[float, float] | None
+    rule_reason: str
+    latency_ms: float
+    physical_clicks: int = 0
+
+
+@dataclass(frozen=True)
+class PipelineTelemetrySnapshot:
+    """Lightweight runtime engineering telemetry surfaced in the Evaluation Sandbox UI."""
+
+    mode: str
+    frame_ms: float
+    vision_backend: str
+    decision_isolation: str = "Deterministic Rule Plan != Advisory Text"
+    guardrails: str = "Zero-Log | No Credentials | Virtual Input"
+    target_window: str = ""
+    is_my_turn: bool = False
+    virtual_clicks: int = 0
+    physical_clicks: int = 0
+
+
 SlotStatusMap = dict[str, dict[str, object]]
 SkillAvailabilityMap = dict[str, bool]
 SkillSlotMapping = dict[str, str | None]

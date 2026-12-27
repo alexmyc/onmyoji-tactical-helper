@@ -8,8 +8,9 @@ This document outlines the credential-isolation controls, **Zero-Log by default*
 
 | Release Track | Version | Security & Dependency Updates |
 | :--- | :---: | :--- |
-| **Current Release** | `v2.0.x` | Active (`main` branch & `v2.0.2` tag) |
-| **Previous Snapshot** | `v1.0.x` | Archived snapshot (`v1.0.0` tag) |
+| **Current Release** | `v2.1.x` | Active (`main` branch & `v2.1.0` tag) |
+| **Previous Minor** | `v2.0.x` | Superseded (`v2.0.2` tag) |
+| **Archived Baseline** | `v1.0.x` | Archived snapshot (`v1.0.0` tag) |
 | **Legacy Pre-1.0** | `< 1.0.0` | Unsupported (superseded by the 7-layer modular architecture) |
 
 ---
@@ -21,8 +22,9 @@ To support offline technical evaluation without bundling private data sources, e
 1. **Zero Tracked Secrets or Model Binaries in Source Control**:
    - Local `.env` files, neural model weight binaries (`*.pt`, `*.gguf`), runtime logs (`logs/`), and build artifacts (`dist/`, `build/`, `*.zip`) are excluded via `.gitignore`.
    - Only the sanitized configuration template ([.env.example](.env.example)), containing empty keys, is tracked in Git.
-2. **Credential-Free Default Packaging & Strict `.env` Allowlist (`build_release.py`)**:
-   - Running `python build_release.py` (default mode or `--profile eval-sandbox`) bundles `.env.example` only, applies Cython `.pyd` **Source Code Hardening** (deterring casual source inspection, not cryptographic protection), writes `data/demo_default.flag`, omits UAC elevation, and **does not** copy any local `.env` into `dist/OnmyojiHelper_Evaluation_Sandbox/data/` or `OnmyojiHelper_Evaluation_Sandbox_Win64.zip`.
+2. **Credential-Free Default Packaging, Virtual Input Isolation & Strict `.env` Allowlist (`build_release.py`)**:
+   - Running `python build_release.py` (default mode or `--profile eval-sandbox`) bundles `.env.example` only, applies Cython `.pyd` **Source Code Hardening** (deterring casual source inspection, not cryptographic protection), writes `data/demo_default.flag`, omits UAC elevation, strips unused CUDA/cuBLAS DLLs (`746.2 MB`), and **does not** copy any local `.env` into `dist/OnmyojiHelper_Evaluation_Sandbox/data/` or `OnmyojiHelper_Evaluation_Sandbox_Win64.zip`.
+   - **Virtual Red Mode Input Hard-Block (`sandbox_virtual_mode=True`)**: Inside `eval-sandbox` live window capture (`DemoSandboxWindow`), `AutoBattleExecutor._humanized_click()` and `click_normalized_point()` hard-block all Win32 `SendInput` events (`physical_clicks == 0`)—drawing HUD virtual click reticles and `[Virtual Execution Log]` entries (`SANDBOX DRY-RUN: Physical Click Blocked`) instead, while `sandbox_mode=False` and `sandbox_virtual_mode=False` remain strictly separated for live builds.
    - Private configuration is bundled **only** when the operator explicitly selects a local private profile (`--profile hardened-full | hardened-lite | standard-full`), and `rewrite_packaged_dotenv()` filters entries strictly against a 12-key runtime allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), stripping unrelated local developer variables and comments before writing `data/.env`. Post-build checks verify root layout cleanliness, `.env` allowlist / zero-credential compliance, `37/37` native `.pyd` binaries with `0` `.py` source files on hardened builds, `OnmyojiHelper.exe --smoke-check` execution, and **Zero-Log by default** behavior.
 3. **Zero-Log by Default Runtime Policy (`infra/logger_setup.py`)**:
    - Packaged frozen `.exe` builds (`getattr(sys, "frozen", False) == True`) use a **Zero-Log by default** policy—disabling rotating disk file logging (`logging.NullHandler` fallback when `sys.stdout is None`) so `logs/` directories and `*.log` files are not created during normal runs or evaluation.
@@ -62,5 +64,5 @@ This project is published **for software engineering research, technical archite
 If you discover a security issue (such as credential leakage in packaging scripts, unsafe file handling, or privilege-boundary defects):
 
 1. **Do not open a public GitHub Issue** containing exploit details or sensitive paths.
-2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v2.0.2`).
+2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v2.1.0`).
 3. Maintainers aim to acknowledge reports within **72 hours** and publish a verified patch + regression test on `main`.

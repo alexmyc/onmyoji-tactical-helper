@@ -8,16 +8,17 @@ RLock-protected thread-safe session state.
 
 import ctypes
 import logging
+import os
 import random
 import threading
 import time
 import tkinter as tk
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
 import cv2
 import numpy as np
-import win32gui
 
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
 from onmyoji_helper.decision.battle_context import BattleContextBuilder
@@ -31,20 +32,31 @@ from onmyoji_helper.domain.models import (
     OnmyojiSkillProfile,
     OnmyojiSpatialEstimate,
     OperatingMode,
+    PipelineTelemetrySnapshot,
 )
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.capture_engine import CaptureEngine
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager, TacticalEngineProtocol
+from onmyoji_helper.infra.paths import resolve_asset_path
 from onmyoji_helper.ui.battle_presenter import BattlePresenter
 from onmyoji_helper.vision.action_bar_detector import ActionBarDetector
 from onmyoji_helper.vision.auto_mode_detector import AutoModeButtonDetector
 from onmyoji_helper.vision.onmyoji_skill_badge import OnmyojiSkillBadgeDetector
 from onmyoji_helper.vision.onmyoji_spatial_addon import (
+    detect_weightless_combat_boxes,
     estimate_onmyoji_positions,
     separate_backrow_onmyoji_boxes,
 )
 from onmyoji_helper.vision.spatial_tracker import StateParser
 from onmyoji_helper.vision.turn_detector import TurnDetector
+
+win32gui: Any = None
+try:
+    import win32gui as _win32gui
+
+    win32gui = _win32gui
+except ImportError:
+    pass
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -81,7 +93,11 @@ class AITacticalManager:
         self,
         repository: ShikigamiRepository | None = None,
         engine_factory: Callable[[], TacticalEngineProtocol] | None = None,
+        sandbox_mode: bool = False,
+        telemetry_callback: Callable[[PipelineTelemetrySnapshot], None] | None = None,
     ) -> None:
+        self.sandbox_mode: bool = bool(sandbox_mode)
+        self._telemetry_callback: Callable[[PipelineTelemetrySnapshot], None] | None = telemetry_callback
         self.models: ModelLifecycleManager = ModelLifecycleManager(
             engine_factory=engine_factory or TacticalEngine
         )
@@ -93,8 +109,16 @@ class AITacticalManager:
         self.onmyoji_badge_detector: OnmyojiSkillBadgeDetector = OnmyojiSkillBadgeDetector()
         self.auto_mode_detector: AutoModeButtonDetector = AutoModeButtonDetector()
         self.presenter: BattlePresenter = BattlePresenter()
-        self.auto_executor: AutoBattleExecutor = AutoBattleExecutor()
+        self.auto_executor: AutoBattleExecutor = AutoBattleExecutor(
+            sandbox_virtual_mode=self.sandbox_mode
+        )
         self.mode_controller: Any = None
+        self._vision_backend: str = (
+            "Weightless Geometric/CV" if self.sandbox_mode else "YOLOv8n (best.pt)"
+        )
+        self._virtual_action_history: deque[str] = deque(maxlen=4)
+        self._bound_window_title: str = ""
+        self._last_virtual_sig: tuple[Any, ...] | None = None
 
         self.session_lock: threading.RLock = threading.RLock()
         self._state_lock: threading.RLock = threading.RLock()
@@ -168,6 +192,11 @@ class AITacticalManager:
     def set_mode_controller(self, mode_controller: Any) -> None:
         self.mode_controller = mode_controller
 
+    def set_bound_window_title(self, title: str) -> None:
+        """Records the captured window title for viewport cropping and telemetry strips."""
+        with self._state_lock:
+            self._bound_window_title = str(title or "")
+
     def _is_cancelled(self) -> bool:
         return self.user_closed or self.stop_requested or not self.is_active_session
 
@@ -230,29 +259,33 @@ class AITacticalManager:
             OperatingMode.YELLOW.value,
             OperatingMode.RED.value,
         ):
-            self.models.warmup_in_background()
+            if not self.sandbox_mode or os.path.isfile(resolve_asset_path(self.models.yolo_filename)):
+                self.models.warmup_in_background()
+            else:
+                self.models.ensure_llm_loaded_async()
 
         if target == OperatingMode.RED.value:
             self.auto_executor.reset_for_match()
             self._reset_bypass_state()
             if has_locked_draft or active_combat:
                 self.auto_executor.start_kill_switch_monitor(on_emergency_stop=self._handle_emergency_stop)
-                try:
-                    wins = CaptureEngine().find_windows()
-                    if wins:
-                        game_hwnd = int(wins[0]._hWnd)
-                        if self.auto_executor.check_uipi_privilege_block(game_hwnd):
-                            uipi_warn = "⚠️ 遊戲以管理員運行，請以系統管理員身分啟動助手"
-                            with self._state_lock:
-                                self.latest_auto_action_text = uipi_warn
-                            if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
-                                self.mode_controller.update_status_text(uipi_warn)
-                        else:
-                            self.auto_executor.is_game_window_foreground(
-                                game_hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
-                            )
-                except Exception as exc:
-                    logger.debug(f"[BattleCoordinator] Initial Red Mode window check skipped: {exc}")
+                if not self.sandbox_mode:
+                    try:
+                        wins = CaptureEngine().find_windows()
+                        if wins:
+                            game_hwnd = int(wins[0]._hWnd)
+                            if self.auto_executor.check_uipi_privilege_block(game_hwnd):
+                                uipi_warn = "⚠️ 遊戲以管理員運行，請以系統管理員身分啟動助手"
+                                with self._state_lock:
+                                    self.latest_auto_action_text = uipi_warn
+                                if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+                                    self.mode_controller.update_status_text(uipi_warn)
+                            else:
+                                self.auto_executor.is_game_window_foreground(
+                                    game_hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
+                                )
+                    except Exception as exc:
+                        logger.debug(f"[BattleCoordinator] Initial Red Mode window check skipped: {exc}")
         else:
             was_in_auto_bypass = self._is_game_possibly_in_auto_bypass()
             self._reset_bypass_state()
@@ -463,13 +496,9 @@ class AITacticalManager:
         now: float,
         from_five_picks_lock: bool,
     ) -> bool:
-        """Determines whether enemy-first provisional tracking may start while awaiting our first turn.
-
-        Never triggers on short motion pauses during opening pre-emptive ('先機') animations:
-        waits past `PROVISIONAL_OPENING_DELAY_SEC` (`3.5s`) after 5-pick lock with enemy units on screen
-        (or `STEALTH_FALLBACK_DELAY_SEC` if only ally units are visible), and still forces a full
-        `parser.reset_baseline()` on the very first `is_my_turn == True` skill-bar frame.
-        """
+        """Determines whether enemy-first provisional tracking may start while awaiting our first turn."""
+        if self.sandbox_mode and not from_five_picks_lock:
+            return len(raw_opp) >= 1 or len(raw_my) >= 1
         elapsed = max(0.0, now - self.session_start_time)
         required_delay = self.PROVISIONAL_OPENING_DELAY_SEC if from_five_picks_lock else 0.0
         if len(raw_opp) >= 1 and elapsed >= required_delay:
@@ -744,12 +773,16 @@ class AITacticalManager:
     @staticmethod
     def _resolve_battle_hwnd(clicker: CaptureEngine, preferred_hwnd: int | None) -> int | None:
         if preferred_hwnd:
+            if win32gui is None:
+                return int(preferred_hwnd)
             try:
                 if win32gui.IsWindow(preferred_hwnd) and win32gui.IsWindowVisible(preferred_hwnd):
                     return int(preferred_hwnd)
             except Exception as exc:
                 logger.debug(f"[BattleCoordinator] Preferred HWND check skipped: {exc}")
 
+        if win32gui is None:
+            return None
         windows = clicker.find_windows()
         if not windows:
             return None
@@ -849,9 +882,10 @@ class AITacticalManager:
             if self.auto_battle_enabled:
                 self.auto_executor.reset_for_match()
                 self.auto_executor.start_kill_switch_monitor(on_emergency_stop=self._handle_emergency_stop)
-                self.auto_executor.is_game_window_foreground(
-                    hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
-                )
+                if not self.sandbox_mode:
+                    self.auto_executor.is_game_window_foreground(
+                        hwnd, allow_reclaim_from_self=True, force_reclaim_from_self=True
+                    )
             return "ready"
 
         if is_my_turn and not self.has_calibrated_on_my_turn:
@@ -1234,6 +1268,7 @@ class AITacticalManager:
         plan: DeterministicActionPlan,
         skill_mapping_snapshot: dict[str, str | None],
         current_time: float,
+        frame_latency_ms: float = 0.0,
     ) -> None:
         """Schedules asynchronous LLM reasoning and executes Red Mode settle/retry/bypass/circuit-breaker."""
         fallback_msg = str(plan.payload.get("fallback_advice", ""))
@@ -1282,7 +1317,7 @@ class AITacticalManager:
         ):
             return
 
-        if self._step_red_mode_auto_bypass(
+        if not self.sandbox_mode and self._step_red_mode_auto_bypass(
             hwnd, screen_color, screen_w, screen_h, frame_crop, is_my_turn, current_time
         ):
             return
@@ -1293,7 +1328,11 @@ class AITacticalManager:
         attempts_done = self.auto_executor.attempts_in_current_turn
         settle_elapsed = (current_time - ready_ts) if ready_ts > 0.0 else 0.0
 
-        if attempts_done == 0 and (ready_ts == 0.0 or settle_elapsed < settle_req):
+        if (
+            not self.sandbox_mode
+            and attempts_done == 0
+            and (ready_ts == 0.0 or settle_elapsed < settle_req)
+        ):
             rem = max(0.1, settle_req - settle_elapsed) if ready_ts > 0.0 else settle_req
             wait_msg = (
                 f"⏳ [紅色全自動] 已決策 [{plan.chosen_skill}] → {plan.rec_name}，"
@@ -1303,7 +1342,8 @@ class AITacticalManager:
                 self.latest_auto_action_text = wait_msg
         elif self.auto_executor.can_execute_this_turn(now=current_time):
             if (
-                attempts_done == self.BYPASS_TRIGGER_ATTEMPTS
+                not self.sandbox_mode
+                and attempts_done == self.BYPASS_TRIGGER_ATTEMPTS
                 and self._bypass_count_this_turn < self.MAX_BYPASS_PER_TURN
             ):
                 outcome = self._begin_manual_to_auto_bypass(
@@ -1312,7 +1352,7 @@ class AITacticalManager:
                 if outcome == "claimed":
                     return
 
-            if attempts_done == 2 and self._bypass_count_this_turn == 0:
+            if not self.sandbox_mode and attempts_done == 2 and self._bypass_count_this_turn == 0:
                 det_auto = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
                 if det_auto.state == AutoModeState.AUTO or det_auto.has_auto_bar:
                     if det_auto.button_center_norm is not None:
@@ -1327,7 +1367,7 @@ class AITacticalManager:
                     )
                     return
 
-            if attempts_done > self.MAX_TURN_RETRIES:
+            if not self.sandbox_mode and attempts_done > self.MAX_TURN_RETRIES:
                 reason_msg = (
                     f"單回合連續重試達上限 ({self.MAX_TURN_RETRIES} 次)，"
                     "疑似畫面無回應，已自動暫停點擊"
@@ -1362,9 +1402,25 @@ class AITacticalManager:
                         skip_initial_reaction_sleep=True,
                         skills_detail=plan.payload.get("active_shikigami_skills"),
                         priority_fn=priority_fn,
+                        frame_latency_ms=frame_latency_ms,
                     )
                     if action_msg:
-                        self._set_auto_status_message(action_msg)
+                        if self.sandbox_mode and self.auto_executor.last_virtual_action is not None:
+                            vrec = self.auto_executor.last_virtual_action
+                            sig = (vrec.actor_name, vrec.chosen_skill, vrec.target_slot, vrec.target_name)
+                            if sig != self._last_virtual_sig or not self._virtual_action_history:
+                                self._last_virtual_sig = sig
+                                slot_desc = f"{vrec.target_slot} " if vrec.target_slot else ""
+                                entry = (
+                                    f"• {vrec.actor_name} [{vrec.chosen_skill}] -> {slot_desc}{vrec.target_name} "
+                                    f"({vrec.rule_reason}, {vrec.latency_ms:.1f}ms)"
+                                )
+                                self._virtual_action_history.appendleft(entry)
+                            hist_block = "\n".join(self._virtual_action_history)
+                            combined_virtual = f"{action_msg}\n[Virtual Execution Log]\n{hist_block}"
+                            self._set_auto_status_message(combined_virtual)
+                        else:
+                            self._set_auto_status_message(action_msg)
                 except Exception as exec_err:
                     logger.warning(
                         f"⚠️ [AutoExecutor] 回合執行異常 (已隔離恢復): {exec_err}", exc_info=True
@@ -1401,11 +1457,21 @@ class AITacticalManager:
 
         try:
             self.model_ready_event.clear()
-            if not self.models.ensure_battle_ready(
-                should_abort_fn=lambda: self.stop_requested or self.user_closed
-            ):
-                self.is_active_session = False
-                return
+            has_yolo_weights = os.path.isfile(resolve_asset_path(self.models.yolo_filename))
+            if self.sandbox_mode and not has_yolo_weights and self.models.yolo_model is None:
+                self.models.ensure_llm_loaded_async(
+                    should_abort_fn=lambda: self.stop_requested or self.user_closed
+                )
+                self._vision_backend = "Weightless Geometric/CV"
+            else:
+                ready_ok = self.models.ensure_battle_ready(
+                    should_abort_fn=lambda: self.stop_requested or self.user_closed
+                )
+                if not ready_ok:
+                    if not self.sandbox_mode:
+                        self.is_active_session = False
+                        return
+                    self._vision_backend = "Weightless Geometric/CV"
 
             if self.context_builder is None:
                 self.context_builder = BattleContextBuilder(repo=self.repository)
@@ -1421,18 +1487,38 @@ class AITacticalManager:
                     self._wake_event.clear()
                     continue
 
-                if ctypes.windll.user32.IsIconic(hwnd):
+                windll = getattr(ctypes, "windll", None)
+                user32 = getattr(windll, "user32", None)
+                if user32 is not None and user32.IsIconic(hwnd):
                     self.presenter.hide_overlay(root_window)
                     self._wake_event.wait(timeout=0.8)
                     self._wake_event.clear()
                     continue
 
-                frame = clicker.capture_frame(hwnd, need_gray=False)
+                with self._state_lock:
+                    win_title = self._bound_window_title
+                if not win_title and win32gui is not None:
+                    try:
+                        win_title = str(win32gui.GetWindowText(hwnd) or "")
+                    except Exception:
+                        win_title = ""
+
+                if self.sandbox_mode:
+                    frame = clicker.capture_frame(
+                        hwnd,
+                        need_gray=False,
+                        window_title=win_title,
+                        allow_dwm_fallback=True,
+                        allow_video_viewport_crop=True,
+                    )
+                else:
+                    frame = clicker.capture_frame(hwnd, need_gray=False)
                 if frame is None:
                     self._wake_event.wait(timeout=0.25)
                     self._wake_event.clear()
                     continue
 
+                frame_t0 = time.perf_counter()
                 self._frame_seq += 1
                 seq = self._frame_seq
                 screen_color = frame.bgr
@@ -1451,11 +1537,15 @@ class AITacticalManager:
                     screen_color, cur_my_draft, from_five_picks_lock, is_my_turn, time.time()
                 )
 
-                results = self.models.predict_yolo(screen_color)
-                if results is None or self._is_cancelled():
-                    break
-
-                boxes_data = self._extract_yolo_boxes(results)
+                if not self.sandbox_mode or "predict_yolo" in self.models.__dict__ or self.models.yolo_model is not None:
+                    results = self.models.predict_yolo(screen_color)
+                    if results is None or self._is_cancelled():
+                        break
+                    boxes_data = self._extract_yolo_boxes(results)
+                    self._vision_backend = "YOLOv8n (best.pt)"
+                else:
+                    boxes_data = detect_weightless_combat_boxes(screen_color, is_my_turn=is_my_turn)
+                    self._vision_backend = "Weightless Geometric/CV"
                 filtered_boxes, det_ally_onm, det_opp_onm = separate_backrow_onmyoji_boxes(
                     boxes_data,
                     screen_w,
@@ -1534,6 +1624,8 @@ class AITacticalManager:
                         game_hwnd=hwnd,
                         is_red_mode=self.auto_battle_enabled,
                         on_panel_hidden=self._on_fullscreen_panel_hidden,
+                        show_telemetry_strip=self.sandbox_mode,
+                        allow_background_overlay=self.sandbox_mode,
                     )
                     windows_ensured = True
                 else:
@@ -1559,44 +1651,93 @@ class AITacticalManager:
                 plan = self._sync_turn_and_resolve_action(
                     screen_color, seq, my_status, opp_status, is_my_turn, skill_states, current_time
                 )
-                if self._bypass_state == "IDLE":
+                if not self.sandbox_mode and self._bypass_state == "IDLE":
+                    self.auto_executor.observe_turn_state(is_my_turn)
+                elif self.sandbox_mode:
                     self.auto_executor.observe_turn_state(is_my_turn)
                 skill_mapping_snapshot = dict(
                     self.turn_detector.get_skill_mapping(screen_color, frame_seq=seq)
                 )
 
-                if self.show_overlay:
-                    self.presenter.schedule_overlay_frame(
-                        root_window=root_window,
-                        hwnd=hwnd,
-                        my_status=my_status,
-                        opp_status=opp_status,
-                        total_alive=total_alive,
-                        img_w=screen_w,
-                        img_h=screen_h,
-                        is_my_turn=is_my_turn,
-                        target_slot=plan.rec_slot,
-                        target_is_enemy=plan.target_is_enemy,
-                        turn_detector=self.turn_detector,
-                        skill_states=plan.skill_states,
-                        skill_mapping=skill_mapping_snapshot,
-                        crop=frame.crop,
-                        is_cancelled_fn=self._is_cancelled,
+                frame_ms = (time.perf_counter() - frame_t0) * 1000.0
+                if self.sandbox_mode:
+                    if total_alive >= 1 or is_my_turn:
+                        self.no_box_start_time = 0.0
+                        self._dispatch_reasoning_and_auto_execution(
+                            hwnd, screen_w, screen_h, frame.crop, screen_color, my_status, opp_status,
+                            is_my_turn, plan, skill_mapping_snapshot, current_time,
+                            frame_latency_ms=frame_ms,
+                        )
+                    if self.show_overlay:
+                        self.presenter.schedule_overlay_frame(
+                            root_window=root_window,
+                            hwnd=hwnd,
+                            my_status=my_status,
+                            opp_status=opp_status,
+                            total_alive=total_alive,
+                            img_w=screen_w,
+                            img_h=screen_h,
+                            is_my_turn=is_my_turn,
+                            target_slot=plan.rec_slot,
+                            target_is_enemy=plan.target_is_enemy,
+                            turn_detector=self.turn_detector,
+                            skill_states=plan.skill_states,
+                            skill_mapping=skill_mapping_snapshot,
+                            crop=frame.crop,
+                            is_cancelled_fn=self._is_cancelled,
+                            virtual_action=self.auto_executor.last_virtual_action,
+                            show_sandbox_banner=True,
+                            allow_background_overlay=True,
+                        )
+                    telem = PipelineTelemetrySnapshot(
+                        mode="virtual_red" if self.auto_battle_enabled else "yellow",
+                        frame_ms=float(frame_ms),
+                        vision_backend=self._vision_backend,
+                        target_window=win_title,
+                        is_my_turn=bool(is_my_turn),
+                        virtual_clicks=int(self.auto_executor.virtual_clicks_count),
+                        physical_clicks=0,
                     )
-
-                if total_alive >= 1 or is_my_turn or self._bypass_state != "IDLE":
-                    self.no_box_start_time = 0.0
-                    self._dispatch_reasoning_and_auto_execution(
-                        hwnd, screen_w, screen_h, frame.crop, screen_color, my_status, opp_status,
-                        is_my_turn, plan, skill_mapping_snapshot, current_time,
-                    )
+                    self.presenter.schedule_telemetry(root_window, telem, self._is_cancelled)
+                    if callable(self._telemetry_callback):
+                        try:
+                            self._telemetry_callback(telem)
+                        except Exception:
+                            pass
                 else:
-                    if self.no_box_start_time == 0.0:
-                        self.no_box_start_time = current_time
-                    elif (current_time - self.no_box_start_time) >= 8.0:
-                        logger.info("🏁 [BattleLoop] 實戰畫面已結束，自動隱藏戰術面板與 HUD。")
-                        self.reset_to_blank(root_window)
-                        break
+                    if self.show_overlay:
+                        self.presenter.schedule_overlay_frame(
+                            root_window=root_window,
+                            hwnd=hwnd,
+                            my_status=my_status,
+                            opp_status=opp_status,
+                            total_alive=total_alive,
+                            img_w=screen_w,
+                            img_h=screen_h,
+                            is_my_turn=is_my_turn,
+                            target_slot=plan.rec_slot,
+                            target_is_enemy=plan.target_is_enemy,
+                            turn_detector=self.turn_detector,
+                            skill_states=plan.skill_states,
+                            skill_mapping=skill_mapping_snapshot,
+                            crop=frame.crop,
+                            is_cancelled_fn=self._is_cancelled,
+                        )
+
+                    if total_alive >= 1 or is_my_turn or self._bypass_state != "IDLE":
+                        self.no_box_start_time = 0.0
+                        self._dispatch_reasoning_and_auto_execution(
+                            hwnd, screen_w, screen_h, frame.crop, screen_color, my_status, opp_status,
+                            is_my_turn, plan, skill_mapping_snapshot, current_time,
+                            frame_latency_ms=frame_ms,
+                        )
+                    else:
+                        if self.no_box_start_time == 0.0:
+                            self.no_box_start_time = current_time
+                        elif (current_time - self.no_box_start_time) >= 8.0:
+                            logger.info("🏁 [BattleLoop] 實戰畫面已結束，自動隱藏戰術面板與 HUD。")
+                            self.reset_to_blank(root_window)
+                            break
 
                 self._schedule_combined_advice_text(root_window)
                 poll_sec = (
@@ -1649,6 +1790,8 @@ class AITacticalManager:
                 self._decision_ready_ts = 0.0
                 self.latest_onmyoji_spatial = None
                 self._cached_onmyoji_profile = None
+                self._virtual_action_history.clear()
+                self._last_virtual_sig = None
 
             if self.auto_battle_enabled:
                 self.auto_executor.reset_for_match()

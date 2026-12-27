@@ -475,6 +475,12 @@ class DraftOcrScanner:
         self._pending_latest_cols: dict[str, bool] = {}
         self._engine_lock: threading.Lock = threading.Lock()
         self._warmed_up: bool = False
+        self._ocr_unavailable: bool = False
+
+    @property
+    def is_ocr_available(self) -> bool:
+        """Returns False when `rapidocr_onnxruntime` is absent and no-op fallback is active."""
+        return not self._ocr_unavailable
 
     @staticmethod
     def _configure_ort_sessions(ocr_engine: Any) -> None:
@@ -521,24 +527,31 @@ class DraftOcrScanner:
         """Lazily initializes RapidOCR (`use_cls=False`, low `text_score` for two-tier rescue)."""
         with self._engine_lock:
             if self._ocr_engine is None:
-                from rapidocr_onnxruntime import RapidOCR
+                try:
+                    from rapidocr_onnxruntime import RapidOCR
 
-                rec_floor = min(0.25, max(0.15, self.known_token_min_confidence))
-                engine = RapidOCR(
-                    det_use_cuda=False,
-                    rec_use_cuda=False,
-                    intra_op_num_threads=2,
-                    inter_op_num_threads=1,
-                    use_cls=False,
-                    text_score=rec_floor,
-                    det_limit_type="max",
-                    det_limit_side_len=RAPIDOCR_DET_LIMIT_SIDE_LEN,
-                    det_box_thresh=0.14,
-                    det_unclip_ratio=2.0,
-                    det_thresh=0.14,
-                )
-                self._configure_ort_sessions(engine)
-                self._ocr_engine = engine
+                    rec_floor = min(0.25, max(0.15, self.known_token_min_confidence))
+                    engine = RapidOCR(
+                        det_use_cuda=False,
+                        rec_use_cuda=False,
+                        intra_op_num_threads=2,
+                        inter_op_num_threads=1,
+                        use_cls=False,
+                        text_score=rec_floor,
+                        det_limit_type="max",
+                        det_limit_side_len=RAPIDOCR_DET_LIMIT_SIDE_LEN,
+                        det_box_thresh=0.14,
+                        det_unclip_ratio=2.0,
+                        det_thresh=0.14,
+                    )
+                    self._configure_ort_sessions(engine)
+                    self._ocr_engine = engine
+                except ImportError as exc:
+                    self._ocr_unavailable = True
+                    logger.warning(
+                        f"⚠️ [DraftOcrScanner] rapidocr_onnxruntime 無法載入 ({exc})，已啟用靜默降級模式。"
+                    )
+                    self._ocr_engine = lambda _img: (None, None)
             return self._ocr_engine
 
     def warmup(self) -> bool:
@@ -548,6 +561,8 @@ class DraftOcrScanner:
                 return True
         try:
             ocr_fn = self._ensure_ocr_engine()
+            if self._ocr_unavailable:
+                return False
             warmup_canvas = np.full((416, 960, 3), (24, 24, 28), dtype=np.uint8)
             for idx, x0 in enumerate((90, 290, 520, 730)):
                 y0 = 100 + (idx % 2) * 36

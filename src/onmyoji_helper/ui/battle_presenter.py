@@ -12,7 +12,7 @@ import tkinter as tk
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from onmyoji_helper.domain.models import CropOffset
+from onmyoji_helper.domain.models import CropOffset, PipelineTelemetrySnapshot, VirtualActionRecord
 from onmyoji_helper.infra.win32_window import Rect, get_window_outer_rect
 from onmyoji_helper.ui.tactical_panel import AITacticalUI
 
@@ -82,6 +82,8 @@ class BattlePresenter:
         game_hwnd: int = 0,
         is_red_mode: bool = False,
         on_panel_hidden: Callable[[], None] | None = None,
+        show_telemetry_strip: bool = False,
+        allow_background_overlay: bool = False,
     ) -> None:
         """Schedules creation or refresh of tactical and HUD windows on the main thread."""
         req_epoch = self._session_epoch
@@ -97,6 +99,7 @@ class BattlePresenter:
                         close_callback=on_closed_by_user,
                         game_hwnd=game_hwnd,
                         is_red_mode=is_red_mode,
+                        show_telemetry_strip=show_telemetry_strip,
                     )
                     self._ai_ui_internal = True
                     docked = not getattr(self.ai_ui, "_hidden_for_no_space", False)
@@ -133,7 +136,10 @@ class BattlePresenter:
                         self.overlay_ui = BattleOverlayUI(root_window)
                         self._overlay_ui_internal = True
                     if game_hwnd and hasattr(self.overlay_ui, "sync_position"):
-                        self.overlay_ui.sync_position(game_hwnd)
+                        if allow_background_overlay:
+                            self.overlay_ui.sync_position(game_hwnd, allow_background_target=True)
+                        else:
+                            self.overlay_ui.sync_position(game_hwnd)
                     self._overlay_ui_alive = True
                 except Exception as exc:
                     self._overlay_ui_alive = False
@@ -212,6 +218,9 @@ class BattlePresenter:
         skill_mapping: dict[str, str | None],
         crop: CropOffset | None,
         is_cancelled_fn: Callable[[], bool],
+        virtual_action: VirtualActionRecord | None = None,
+        show_sandbox_banner: bool = False,
+        allow_background_overlay: bool = False,
     ) -> None:
         """Snapshots frame state (without retaining the 6MB image array) and schedules HUD draw."""
         req_epoch = self._session_epoch
@@ -233,7 +242,12 @@ class BattlePresenter:
                     self._overlay_ui_alive = False
                 return
             try:
-                if self.overlay_ui.sync_position(hwnd) is False:
+                sync_ok = (
+                    self.overlay_ui.sync_position(hwnd, allow_background_target=True)
+                    if allow_background_overlay
+                    else self.overlay_ui.sync_position(hwnd)
+                )
+                if sync_ok is False:
                     return
                 self.overlay_ui.clear()
                 if total_alive > 0:
@@ -262,6 +276,14 @@ class BattlePresenter:
                     skill_mapping=mapping_snap,
                     crop=crop,
                 )
+                if show_sandbox_banner or virtual_action is not None:
+                    self.overlay_ui.draw_virtual_click_plan(
+                        virtual_action=virtual_action,
+                        img_w=img_w,
+                        img_h=img_h,
+                        crop=crop,
+                        show_sandbox_banner=show_sandbox_banner,
+                    )
             except Exception as exc:
                 self._warn_throttled(f"⚠️ [Overlay] 繪圖更新異常 (不影響辨識與自動戰鬥): {exc}")
 
@@ -269,6 +291,28 @@ class BattlePresenter:
             root_window.after(0, _draw)
         except Exception as exc:
             self._warn_throttled(f"⚠️ [Overlay] 排程繪圖異常: {exc}")
+
+    def schedule_telemetry(
+        self,
+        root_window: tk.Tk | None,
+        snapshot: PipelineTelemetrySnapshot,
+        is_cancelled_fn: Callable[[], bool],
+    ) -> None:
+        """Schedules telemetry strip updates on `AITacticalUI` on the Tkinter main thread."""
+        if root_window is None:
+            return
+        req_epoch = self._session_epoch
+
+        def _apply() -> None:
+            if req_epoch != self._session_epoch or is_cancelled_fn():
+                return
+            if self.ai_ui is not None and self.ai_ui.winfo_exists():
+                self.ai_ui.update_telemetry(snapshot)
+
+        try:
+            root_window.after(0, _apply)
+        except Exception as exc:
+            logger.debug(f"[BattlePresenter] Telemetry schedule skipped: {exc}")
 
     def schedule_advice_text(
         self,

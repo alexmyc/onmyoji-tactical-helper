@@ -335,9 +335,12 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _verify_smoke_check_imports(demo_mode: bool) -> None:
     """Eagerly imports core & platform modules during `--smoke-check` so missing `.pyd` deps fail fast."""
+    import onmyoji_helper.app.battle_coordinator  # noqa: F401
+    import onmyoji_helper.automation.battle_executor  # noqa: F401
     import onmyoji_helper.decision.llm_engine  # noqa: F401
     import onmyoji_helper.domain.draft_matcher  # noqa: F401
     import onmyoji_helper.infra.auth_service  # noqa: F401
+    import onmyoji_helper.infra.capture_engine  # noqa: F401
     import onmyoji_helper.infra.sheets_sync_store  # noqa: F401
     import onmyoji_helper.infra.win32_privilege  # noqa: F401
     import onmyoji_helper.infra.win32_window as win_mod
@@ -345,18 +348,20 @@ def _verify_smoke_check_imports(demo_mode: bool) -> None:
     import onmyoji_helper.ui.hud_overlay  # noqa: F401
     import onmyoji_helper.ui.main_window  # noqa: F401
     import onmyoji_helper.ui.tactical_panel  # noqa: F401
+    import onmyoji_helper.vision.action_bar_detector  # noqa: F401
+    import onmyoji_helper.vision.auto_mode_detector  # noqa: F401
     import onmyoji_helper.vision.draft_ocr_scanner  # noqa: F401
+    import onmyoji_helper.vision.onmyoji_skill_badge  # noqa: F401
+    import onmyoji_helper.vision.onmyoji_spatial_addon  # noqa: F401
+    import onmyoji_helper.vision.spatial_tracker  # noqa: F401
+    import onmyoji_helper.vision.turn_detector  # noqa: F401
 
-    if sys.platform == "win32" and getattr(sys, "frozen", False) and win_mod.win32gui is None:
-        raise ImportError("Frozen Windows executable is missing 'win32gui' in bundled runtime!")
-
-    if not demo_mode:
-        import onmyoji_helper.app.battle_coordinator  # noqa: F401
-        import onmyoji_helper.automation.battle_executor  # noqa: F401
-        import onmyoji_helper.infra.capture_engine  # noqa: F401
-        import onmyoji_helper.vision.action_bar_detector  # noqa: F401
-        import onmyoji_helper.vision.spatial_tracker  # noqa: F401
-        import onmyoji_helper.vision.turn_detector  # noqa: F401
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        if win_mod.win32gui is None:
+            raise ImportError("Frozen Windows executable is missing 'win32gui' in bundled runtime!")
+        if demo_mode:
+            from PIL import ImageGrab  # noqa: F401
+            from rapidocr_onnxruntime import RapidOCR  # noqa: F401
 
 
 def run_application(argv: list[str] | None = None) -> None:

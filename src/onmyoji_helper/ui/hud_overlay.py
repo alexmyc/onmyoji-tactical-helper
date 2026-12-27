@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from onmyoji_helper.automation.coordinate_mapper import project_cropped_to_physical_client
-from onmyoji_helper.domain.models import CropOffset
+from onmyoji_helper.domain.models import CropOffset, VirtualActionRecord
 from onmyoji_helper.infra.win32_window import (
     WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
@@ -86,7 +86,7 @@ class BattleOverlayUI:
         except Exception as exc:
             logger.warning(f"⚠️ [BattleOverlayUI] Failed to configure click-through style: {exc}")
 
-    def sync_position(self, hwnd: int) -> bool:
+    def sync_position(self, hwnd: int, allow_background_target: bool = False) -> bool:
         """Synchronizes overlay physical position/size, Z-order, and click-through flags.
 
         Returns True when the overlay is visible and aligned over `hwnd`, or False when hidden.
@@ -101,14 +101,17 @@ class BattleOverlayUI:
                 or (game_root and win32gui.IsIconic(game_root))
                 or (game_root and not win32gui.IsWindowVisible(game_root))
             )
-            fg_hwnd = win32gui.GetForegroundWindow()
-            fg_pid = get_window_pid(fg_hwnd) if fg_hwnd else 0
-            game_pid = get_window_pid(game_root or hwnd) or get_window_pid(hwnd)
-            is_bg_other_app = bool(
-                fg_hwnd
-                and not matches_game_foreground(fg_hwnd, hwnd, game_root, game_pid)
-                and fg_pid != os.getpid()
-            )
+            if allow_background_target:
+                is_bg_other_app = False
+            else:
+                fg_hwnd = win32gui.GetForegroundWindow()
+                fg_pid = get_window_pid(fg_hwnd) if fg_hwnd else 0
+                game_pid = get_window_pid(game_root or hwnd) or get_window_pid(hwnd)
+                is_bg_other_app = bool(
+                    fg_hwnd
+                    and not matches_game_foreground(fg_hwnd, hwnd, game_root, game_pid)
+                    and fg_pid != os.getpid()
+                )
             if is_minimized or is_bg_other_app:
                 self.canvas.delete("all")
                 self._last_rect = None
@@ -338,6 +341,110 @@ class BattleOverlayUI:
                 text=f"{logical_name.upper()} ({physical_slot}): {'可用' if is_active else '不可用'}",
                 fill=color,
                 anchor="w",
+                font=("Microsoft JhengHei", 9, "bold"),
+            )
+
+    def draw_virtual_click_plan(
+        self,
+        virtual_action: VirtualActionRecord | None,
+        img_w: float,
+        img_h: float,
+        crop: CropOffset | None = None,
+        show_sandbox_banner: bool = False,
+    ) -> None:
+        """Draws Virtual Red Mode click reticles and connecting skill->target vector with zero physical clicks."""
+        if not self.winfo_exists():
+            return
+        canvas_w, canvas_h = self._get_canvas_size()
+        if canvas_w <= 1 or canvas_h <= 1:
+            return
+
+        if show_sandbox_banner:
+            self.canvas.create_rectangle(
+                14, 14, 445, 42, fill="#141418", outline="#00E5FF", width=2
+            )
+            self.canvas.create_text(
+                24,
+                28,
+                text="SANDBOX DRY-RUN | VIRTUAL RED MODE | 0 PHYSICAL CLICKS",
+                fill="#00E5FF",
+                anchor="w",
+                font=("Consolas", 9, "bold"),
+            )
+
+        if virtual_action is None:
+            return
+
+        sx, sy = self._project_point(
+            float(virtual_action.skill_img_pos[0]),
+            float(virtual_action.skill_img_pos[1]),
+            canvas_w,
+            canvas_h,
+            img_w,
+            img_h,
+            crop,
+        )
+
+        tx: float | None = None
+        ty: float | None = None
+        if virtual_action.target_img_pos is not None:
+            tx, ty = self._project_point(
+                float(virtual_action.target_img_pos[0]),
+                float(virtual_action.target_img_pos[1]),
+                canvas_w,
+                canvas_h,
+                img_w,
+                img_h,
+                crop,
+            )
+            self.canvas.create_line(
+                sx,
+                sy,
+                tx,
+                ty,
+                fill="#00E5FF",
+                width=3,
+                dash=(8, 4),
+                arrow=tk.LAST,
+            )
+
+        sr = 24
+        self.canvas.create_oval(
+            sx - sr, sy - sr, sx + sr, sy + sr, outline="#00E5FF", width=3
+        )
+        self.canvas.create_oval(
+            sx - 14, sy - 14, sx + 14, sy + 14, outline="#FFD60A", width=2
+        )
+        self.canvas.create_rectangle(
+            sx - 72, sy - sr - 26, sx + 72, sy - sr - 4, fill="#002028", outline="#00E5FF", width=2
+        )
+        self.canvas.create_text(
+            sx,
+            sy - sr - 15,
+            text=f"[1] VIRTUAL: {virtual_action.chosen_skill}",
+            fill="#00E5FF",
+            font=("Consolas", 9, "bold"),
+        )
+
+        if tx is not None and ty is not None:
+            t_col = "#FF2D55" if virtual_action.target_is_enemy else "#30D158"
+            tr = 26
+            self.canvas.create_oval(
+                tx - tr - 4, ty - tr - 4, tx + tr + 4, ty + tr + 4, outline="#00E5FF", width=2
+            )
+            self.canvas.create_oval(
+                tx - tr, ty - tr, tx + tr, ty + tr, outline=t_col, width=3
+            )
+            slot_txt = f"{virtual_action.target_slot} " if virtual_action.target_slot else ""
+            tgt_label = f"[2] TARGET: {slot_txt}{virtual_action.target_name}".strip()
+            self.canvas.create_rectangle(
+                tx - 88, ty + tr + 4, tx + 88, ty + tr + 26, fill="#1C1C1E", outline=t_col, width=2
+            )
+            self.canvas.create_text(
+                tx,
+                ty + tr + 15,
+                text=tgt_label[:26],
+                fill=t_col,
                 font=("Microsoft JhengHei", 9, "bold"),
             )
 

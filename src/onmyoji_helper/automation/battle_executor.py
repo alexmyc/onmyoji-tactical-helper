@@ -18,11 +18,9 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import win32gui
-
 from onmyoji_helper.automation.coordinate_mapper import CoordinateMapper, MappedScreenPoint
 from onmyoji_helper.automation.safety_guard import SafetyGuard
-from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI, CropOffset
+from onmyoji_helper.domain.models import UNKNOWN_SHIKIGAMI, CropOffset, VirtualActionRecord
 from onmyoji_helper.infra.win32_input import perform_humanized_click
 from onmyoji_helper.infra.win32_privilege import is_uipi_blocked_for_hwnd
 from onmyoji_helper.infra.win32_window import (
@@ -32,6 +30,14 @@ from onmyoji_helper.infra.win32_window import (
     get_window_title,
     matches_game_foreground,
 )
+
+win32gui: Any = None
+try:
+    import win32gui as _win32gui
+
+    win32gui = _win32gui
+except ImportError:
+    pass
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -53,8 +59,14 @@ class AutoBattleExecutor:
         client_to_screen_fn: Callable[[int, int, int, int, int], MappedScreenPoint | None] | None = None,
         key_checker: Callable[[int], bool] | None = None,
         uipi_checker: Callable[[int], bool] | None = None,
+        sandbox_virtual_mode: bool = False,
     ) -> None:
         """Initializes skill-first executor, `1.2~1.8s` retry guard, and DPI coordinate mapper."""
+        self.sandbox_virtual_mode: bool = bool(sandbox_virtual_mode)
+        self.virtual_clicks_count: int = 0
+        self.physical_clicks_count: int = 0
+        self.last_virtual_action: VirtualActionRecord | None = None
+
         self.target_jitter_px: float = float(target_jitter_px)
         self.skill_jitter_px: float = float(skill_jitter_px)
         self.reaction_delay_range: tuple[float, float] = reaction_delay_range
@@ -88,6 +100,9 @@ class AutoBattleExecutor:
 
     def reset_for_match(self) -> None:
         self._last_self_reclaim_ts = 0.0
+        self.virtual_clicks_count = 0
+        self.physical_clicks_count = 0
+        self.last_virtual_action = None
         self.safety.reset_for_match()
 
     def stop_immediately(self) -> None:
@@ -234,15 +249,20 @@ class AutoBattleExecutor:
 
     def _humanized_click(self, hwnd: int, target_x: int, target_y: int) -> bool:
         """Dispatches a smooth click via injectable test backend or Win32 SendInput."""
+        if self.sandbox_virtual_mode:
+            return False
         if self.safety.stop_event.is_set() or self.poll_kill_switch_once():
             return False
         if not self.is_game_window_foreground(hwnd):
             return False
 
         if self._input_backend is not None:
-            return bool(self._input_backend("click", target_x, target_y))
+            ok = bool(self._input_backend("click", target_x, target_y))
+            if ok:
+                self.physical_clicks_count += 1
+            return ok
 
-        return perform_humanized_click(
+        ok = perform_humanized_click(
             target_x=target_x,
             target_y=target_y,
             mouse_takeover_px=self.mouse_takeover_px,
@@ -257,6 +277,9 @@ class AutoBattleExecutor:
                 else None
             ),
         )
+        if ok:
+            self.physical_clicks_count += 1
+        return ok
 
     @staticmethod
     def _pick_alive_slot(
@@ -350,16 +373,20 @@ class AutoBattleExecutor:
         skip_initial_reaction_sleep: bool = False,
         skills_detail: dict[str, Any] | None = None,
         priority_fn: Callable[[str], int] | None = None,
+        frame_latency_ms: float = 0.0,
     ) -> tuple[bool, str]:
         """Executes one complete Onmyoji turn in **Skill-First → Target-Second** order."""
         if not self.can_execute_this_turn():
             return False, ""
 
-        if self.check_uipi_privilege_block(hwnd):
-            return False, "⚠️ 遊戲以管理員運行，請以系統管理員身分啟動助手"
+        if not self.sandbox_virtual_mode:
+            if self.check_uipi_privilege_block(hwnd):
+                return False, "⚠️ 遊戲以管理員運行，請以系統管理員身分啟動助手"
 
-        if not self.is_game_window_foreground(hwnd, allow_reclaim_from_self=True):
-            return False, "⏸️ [紅色全自動] 遊戲視窗非前景，暫停自動點擊"
+            if not self.is_game_window_foreground(hwnd, allow_reclaim_from_self=True):
+                return False, "⏸️ [紅色全自動] 遊戲視窗非前景，暫停自動點擊"
+        elif self._foreground_checker is not None and not bool(self._foreground_checker(hwnd)):
+            return False, "⏸️ [SANDBOX DRY-RUN] Target window not ready"
 
         effective_skill, downgraded = self.resolve_effective_skill(
             chosen_skill=chosen_skill,
@@ -430,6 +457,71 @@ class AutoBattleExecutor:
         is_single_target_skill = (not is_aoe_skill) and (not is_self_skill)
         if is_single_target_skill and target_mapped is None:
             return False, f"⚠️ [紅色全自動] 單體技能 {effective_skill} 無有效存活目標座標，已中止本次點擊"
+
+        if self.sandbox_virtual_mode:
+            if downgraded and effective_skill == "S1":
+                rule_reason = "Orb-Shortage / Cooldown S1 Fallback"
+            elif downgraded:
+                rule_reason = "Skill Availability Fallback"
+            elif is_aoe_skill and effective_target_is_enemy:
+                rule_reason = "Deterministic Enemy AoE"
+            elif is_aoe_skill:
+                rule_reason = "Deterministic Ally Buff/AoE"
+            elif is_self_skill:
+                rule_reason = "Deterministic Self Skill"
+            elif effective_target_is_enemy:
+                rule_reason = "Priority Enemy Single-Target"
+            else:
+                rule_reason = "Priority Ally Single-Target"
+
+            target_img_pos = (
+                (float(pos[0]), float(pos[1]))
+                if (picked_slot is not None and pos != (0, 0))
+                else None
+            )
+            actor_label = (
+                active_shiki_name
+                if (active_shiki_name and active_shiki_name != UNKNOWN_SHIKIGAMI)
+                else "Allied Unit"
+            )
+            record = VirtualActionRecord(
+                timestamp=time.time(),
+                actor_name=actor_label,
+                active_slot=None,
+                chosen_skill=effective_skill,
+                skill_scope=effective_scope,
+                target_slot=effective_target_slot,
+                target_name=effective_target_name,
+                target_is_enemy=effective_target_is_enemy,
+                skill_img_pos=(float(skill_img_x), float(skill_img_y)),
+                target_img_pos=target_img_pos,
+                rule_reason=rule_reason,
+                latency_ms=float(frame_latency_ms),
+                physical_clicks=0,
+            )
+            self.last_virtual_action = record
+            self.virtual_clicks_count += 1
+            self.safety.mark_action_executed()
+
+            side_en = "Enemy" if effective_target_is_enemy else "Ally"
+            if is_aoe_skill:
+                target_desc = (
+                    f"{side_en} AoE ({effective_target_slot})"
+                    if effective_target_slot
+                    else f"{side_en} AoE"
+                )
+            elif effective_target_slot and effective_scope != "自己":
+                target_desc = f"{side_en} {effective_target_slot} ({effective_target_name})"
+            else:
+                target_desc = effective_target_name or effective_scope or "Self"
+
+            virtual_msg = (
+                f"🟡 SANDBOX DRY-RUN: Physical Click Blocked | "
+                f"{actor_label} [{effective_skill}] -> {target_desc} | "
+                f"Rule: {rule_reason} | Frame: {frame_latency_ms:.1f} ms"
+            )
+            logger.info(virtual_msg)
+            return True, virtual_msg
 
         attempt_num = self.attempts_in_current_turn
         if attempt_num == 0 and not skip_initial_reaction_sleep:
@@ -504,6 +596,8 @@ class AutoBattleExecutor:
         jitter_px: float = 3.0,
     ) -> bool:
         """Executes a single safe, DPI-mapped click (used for Manual/Auto bypass toggles)."""
+        if self.sandbox_virtual_mode:
+            return False
         if (
             self.safety.stop_event.is_set()
             or self.poll_kill_switch_once()
