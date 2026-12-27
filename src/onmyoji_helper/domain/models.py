@@ -97,6 +97,7 @@ class CaptureFrame:
     hwnd: int = 0
     window_title: str = ""
     crop: CropOffset = field(default_factory=CropOffset)
+    occluded: bool = False
 
     @property
     def width(self) -> int:

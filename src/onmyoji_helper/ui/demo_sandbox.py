@@ -24,7 +24,7 @@ from onmyoji_helper.domain.public_demo_data import (
     format_bilingual_token,
 )
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
-from onmyoji_helper.infra.capture_engine import CaptureEngine
+from onmyoji_helper.infra.capture_engine import OCCLUDED_BROWSER_WARNING, CaptureEngine
 from onmyoji_helper.ui.main_window import OnmyojiHelperUI
 from onmyoji_helper.ui.tactical_panel import AITacticalUI
 from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
@@ -1084,7 +1084,12 @@ class DemoSandboxWindow:
         def _on_telemetry(snap: PipelineTelemetrySnapshot) -> None:
             if self.winfo_exists():
                 try:
-                    self.root.after(0, lambda: self._update_telemetry_strip(snap))
+                    def _push_live_telem(s: PipelineTelemetrySnapshot = snap) -> None:
+                        if s.vision_backend == OCCLUDED_BROWSER_WARNING and self.winfo_exists():
+                            self.lbl_headline.config(text=f"⚠️ {OCCLUDED_BROWSER_WARNING}")
+                        self._update_telemetry_strip(s)
+
+                    self.root.after(0, _push_live_telem)
                 except Exception:
                     pass
 
@@ -1223,6 +1228,30 @@ class DemoSandboxWindow:
                 allow_video_viewport_crop=True,
             )
             if frame is None:
+                if getattr(clicker, "last_capture_occluded", False):
+                    occ_snap = PipelineTelemetrySnapshot(
+                        mode="green",
+                        frame_ms=0.0,
+                        vision_backend=OCCLUDED_BROWSER_WARNING,
+                        target_window=title,
+                        is_my_turn=False,
+                        virtual_clicks=0,
+                        physical_clicks=0,
+                    )
+                    if self.winfo_exists():
+                        try:
+                            def _push_occ(s: PipelineTelemetrySnapshot = occ_snap) -> None:
+                                if self.winfo_exists():
+                                    self.lbl_headline.config(text=f"⚠️ {OCCLUDED_BROWSER_WARNING}")
+                                    self._update_telemetry_strip(s)
+                                    if self.ai_panel.winfo_exists():
+                                        self.ai_panel.update_advice(
+                                            f"⚠️ {OCCLUDED_BROWSER_WARNING}"
+                                        )
+
+                            self.root.after(0, _push_occ)
+                        except Exception:
+                            pass
                 self._live_stop_event.wait(0.6)
                 continue
 

@@ -28,7 +28,7 @@ if sys.platform == "win32":
         win32con = _win32con
         win32gui = _win32gui
         win32process = _win32process
-    except ImportError as _win32_err:
+    except (ImportError, NotImplementedError, OSError) as _win32_err:
         logger.debug(f"[Win32Window] pywin32 modules unavailable ({_win32_err}); falling back to ctypes/no-op.")
 
     _windll = getattr(ctypes, "windll", None)

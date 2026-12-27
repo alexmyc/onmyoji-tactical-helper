@@ -1,4 +1,4 @@
-"""Regression & Isolation Tests for HR Evaluation Sandbox (`v2.1.0`), Virtual Red Mode & Capture."""
+"""Regression & Isolation Tests for HR Evaluation Sandbox (`v2.1.1`), Virtual Red Mode & Capture."""
 
 from __future__ import annotations
 
@@ -290,6 +290,17 @@ def test_crop_video_viewport_browser_vs_fullscreen() -> None:
     assert abs(crop_br.y0 - 120) <= 35
     assert crop_br.client_w == 1600 and crop_br.client_h == 960
 
+    # 3. Light-mode Theater YouTube watch frame (dark header + full-width player + pure-white description + scrollbar)
+    th = np.full((640, 1024, 3), 255, dtype=np.uint8)
+    th[0:44, :1012] = (15, 15, 15)
+    th[44:470, :1012] = rng.integers(30, 220, size=(426, 1012, 3), dtype=np.uint8)
+    th[470:473, :1012] = (20, 20, 20)
+    th[:, 1012:1024] = (225, 225, 225)
+    th_gray = cv2.cvtColor(th, cv2.COLOR_BGR2GRAY)
+    out_th, _, crop_th = crop_video_viewport(th, th_gray, window_title="YouTube - Google Chrome")
+    assert crop_th.y0 >= 40 and crop_th.x0 == 0
+    assert out_th.shape[1] == 1012 and 420 <= out_th.shape[0] <= 430
+
 
 def test_draft_ocr_scanner_graceful_when_rapidocr_missing(
     monkeypatch: pytest.MonkeyPatch,
@@ -467,3 +478,235 @@ def test_sandbox_ui_telemetry_strip_and_virtual_hud_plan() -> None:
         ai_ui.destroy()
         fake_target.destroy()
         root.destroy()
+
+
+def test_unload_cancels_pending_async_llm_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`v2.1.1` Fix #1: `unload_all()` cancels in-flight async GGUF loads cleanly without deadlock."""
+    import threading
+    import time
+
+    from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
+
+    started = threading.Event()
+    allow_finish = threading.Event()
+    created: list[Any] = []
+    factory_calls = [0]
+
+    class _SlowEngine:
+        def __init__(self, should_fail_release: bool = False) -> None:
+            self.llm = object()
+            self.released = False
+            self.should_fail_release = should_fail_release
+            created.append(self)
+
+        def get_tactical_advice(self, payload: dict[str, Any], mode: str = "LLM") -> dict[str, Any]:
+            return {"advice": "ok", "mode": mode, "is_fallback": False}
+
+        def release(self) -> None:
+            self.released = True
+            self.llm = None
+            if self.should_fail_release:
+                raise RuntimeError("Simulated release cleanup failure")
+
+    def _blocking_factory() -> _SlowEngine:
+        factory_calls[0] += 1
+        started.set()
+        assert allow_finish.wait(timeout=3.0)
+        return _SlowEngine()
+
+    lm = ModelLifecycleManager(engine_factory=_blocking_factory)
+    monkeypatch.setattr(lm, "purge_cuda_cache", lambda: None)
+    monkeypatch.setattr("onmyoji_helper.infra.model_lifecycle.trim_process_memory", lambda: None)
+
+    # 1. Start async LLM load, then trigger unload_all(expected_epoch) while factory() is blocked
+    stale_epoch = lm.get_epoch()
+    lm.ensure_llm_loaded_async()
+    assert started.wait(timeout=2.0) is True
+    assert lm.unload_all(expected_epoch=stale_epoch) is False  # No attached object yet, STILL bumps epoch!
+    assert lm.get_epoch() > stale_epoch
+
+    # Unblock slow factory -> stale engine MUST be released and NEVER mounted
+    allow_finish.set()
+    deadline = time.perf_counter() + 3.0
+    while time.perf_counter() < deadline:
+        if created and created[0].released and not lm._llm_loading:
+            break
+        time.sleep(0.01)
+
+    assert factory_calls[0] == 1
+    assert created[0].released is True
+    assert lm.tactical_engine is None
+    assert lm.has_active_gpu_llm() is False
+
+    # 2. Epoch bump / abort before factory() prevents factory() from running at all
+    pre_calls = [0]
+    abort_checks = [0]
+
+    def _guarded_abort() -> bool:
+        abort_checks[0] += 1
+        return abort_checks[0] >= 2
+
+    def _never_factory() -> _SlowEngine:
+        pre_calls[0] += 1
+        return _SlowEngine()
+
+    lm2 = ModelLifecycleManager(engine_factory=_never_factory)
+    monkeypatch.setattr(lm2, "purge_cuda_cache", lambda: None)
+    monkeypatch.setattr("onmyoji_helper.infra.model_lifecycle.trim_process_memory", lambda: None)
+    lm2.ensure_llm_loaded_async(should_abort_fn=_guarded_abort)
+    deadline2 = time.perf_counter() + 2.0
+    while time.perf_counter() < deadline2 and lm2._llm_loading:
+        time.sleep(0.01)
+    assert pre_calls[0] == 0
+    assert lm2.tactical_engine is None
+
+    # 3. Release exception is captured cleanly into last_release_error without propagating
+    bad_engine_llm = _SlowEngine(should_fail_release=True)
+    lm._lifecycle_epoch += 1
+    lm.tactical_engine = bad_engine_llm
+    assert lm.unload_llm(expected_epoch=lm.get_epoch()) is True
+    assert lm.tactical_engine is None
+    assert lm.last_release_error is not None and "Simulated release cleanup failure" in lm.last_release_error
+
+    bad_engine_all = _SlowEngine(should_fail_release=True)
+    lm._lifecycle_epoch += 1
+    lm.tactical_engine = bad_engine_all
+    assert lm.unload_all(expected_epoch=lm.get_epoch()) is True
+    assert lm.tactical_engine is None
+    assert lm.last_release_error is not None and "Simulated release cleanup failure" in lm.last_release_error
+
+
+def test_capture_engine_occlusion_guard_blocks_occluded_imagegrab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`v2.1.1` Fix #3a: Occluded browser falls back cleanly to warning & skips ImageGrab capture."""
+    import onmyoji_helper.infra.capture_engine as cap_mod
+    from onmyoji_helper.infra.capture_engine import OCCLUDED_BROWSER_WARNING, CaptureEngine
+
+    h, w = 240, 400
+    flat_bgra = np.zeros((h, w, 4), dtype=np.uint8).tobytes()
+
+    class _FakeBitmap:
+        def CreateCompatibleBitmap(self, *_args: Any) -> None:
+            pass
+
+        def GetBitmapBits(self, _as_bytes: bool) -> bytes:
+            return flat_bgra
+
+        def GetHandle(self) -> int:
+            return 11
+
+    class _FakeDC:
+        def CreateCompatibleDC(self) -> _FakeDC:
+            return self
+
+        def SelectObject(self, _obj: Any) -> None:
+            pass
+
+        def BitBlt(self, *_args: Any) -> None:
+            pass
+
+        def GetSafeHdc(self) -> int:
+            return 22
+
+        def DeleteDC(self) -> None:
+            pass
+
+    class _FakeWin32UI:
+        def CreateDCFromHandle(self, _hdc: int) -> _FakeDC:
+            return _FakeDC()
+
+        def CreateBitmap(self) -> _FakeBitmap:
+            return _FakeBitmap()
+
+    top_hwnd_at_point = [999]  # Other foreground window covering center initially
+    grab_calls = [0]
+
+    class _FakeWin32Gui:
+        def IsWindow(self, _h: int) -> bool:
+            return True
+
+        def GetClientRect(self, _h: int) -> tuple[int, int, int, int]:
+            return (0, 0, w, h)
+
+        def GetDC(self, _h: int) -> int:
+            return 33
+
+        def ReleaseDC(self, _h: int, _dc: int) -> None:
+            pass
+
+        def DeleteObject(self, _h: int) -> None:
+            pass
+
+        def ClientToScreen(self, _h: int, _pt: tuple[int, int]) -> tuple[int, int]:
+            return (100, 100)
+
+        def GetAncestor(self, hwnd: int, _flag: int) -> int:
+            return hwnd
+
+        def WindowFromPoint(self, _pt: tuple[int, int]) -> int:
+            return top_hwnd_at_point[0]
+
+        def GetWindowText(self, hwnd: int) -> str:
+            return "Other Foreground App" if hwnd != 101 else "YouTube - Chrome"
+
+    class _FakeWin32Con:
+        SRCCOPY = 1
+        GA_ROOT = 2
+
+    class _FakeImageGrab:
+        @staticmethod
+        def grab(bbox: tuple[int, int, int, int], all_screens: bool = True) -> np.ndarray:
+            grab_calls[0] += 1
+            rng = np.random.default_rng(19)
+            return rng.integers(30, 220, size=(h, w, 3), dtype=np.uint8)
+
+    class _NoPrintWindowCtypes:
+        windll = None
+
+    monkeypatch.setattr(cap_mod, "win32gui", _FakeWin32Gui())
+    monkeypatch.setattr(cap_mod, "win32ui", _FakeWin32UI())
+    monkeypatch.setattr(cap_mod, "win32con", _FakeWin32Con())
+    monkeypatch.setattr(cap_mod, "ImageGrab", _FakeImageGrab())
+    monkeypatch.setattr(cap_mod, "ctypes", _NoPrintWindowCtypes())
+
+    engine = CaptureEngine()
+    # 1. Occluded target window -> returns None, sets last_capture_occluded, does NOT call ImageGrab
+    res_occ = engine.capture_frame(101, allow_dwm_fallback=True, window_title="YouTube - Chrome")
+    assert res_occ is None
+    assert engine.last_capture_occluded is True
+    assert grab_calls[0] == 0
+    assert "occluded" in OCCLUDED_BROWSER_WARNING.lower()
+
+    # 2. Foreground unobstructed target window -> proceeds with ImageGrab cleanly
+    top_hwnd_at_point[0] = 101
+    res_ok = engine.capture_frame(101, allow_dwm_fallback=True, window_title="YouTube - Chrome")
+    assert res_ok is not None
+    assert engine.last_capture_occluded is False
+    assert grab_calls[0] == 1
+
+
+def test_capture_engine_linux_pygetwindow_not_implemented_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`v2.1.1` Fix #3b: Importing `capture_engine` on Linux where `pygetwindow` raises
+    `NotImplementedError` completes cleanly without collection errors."""
+    import importlib
+
+    import onmyoji_helper.infra.capture_engine as cap_mod
+
+    real_import = builtins.__import__
+
+    def _linux_pygetwindow(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "pygetwindow" or name.startswith("win32"):
+            raise NotImplementedError("PyGetWindow currently does not support Linux.")
+        return real_import(name, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(builtins, "__import__", _linux_pygetwindow)
+        reloaded = importlib.reload(cap_mod)
+        assert reloaded.gw is None
+        assert reloaded.CaptureEngine().find_windows() == []
+    finally:
+        monkeypatch.undo()
+        importlib.reload(cap_mod)

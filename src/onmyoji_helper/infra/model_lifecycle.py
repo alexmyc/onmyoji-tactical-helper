@@ -53,7 +53,9 @@ class ModelLifecycleManager:
         self._state_lock: threading.Lock = threading.Lock()
         self._warmup_started: bool = False
         self._llm_loading: bool = False
+        self._llm_loading_epoch: int | None = None
         self._lifecycle_epoch: int = 0
+        self.last_release_error: str | None = None
 
     def get_epoch(self) -> int:
         """Returns the current monotonic model-lifecycle generation counter."""
@@ -72,22 +74,29 @@ class ModelLifecycleManager:
             if self._warmup_started:
                 return
             self._warmup_started = True
+            if self.yolo_model is None and self.tactical_engine is None and not self._llm_loading:
+                self._lifecycle_epoch += 1
+            warmup_epoch = self._lifecycle_epoch
 
         self.ensure_llm_loaded_async()
 
         def _warmup_worker() -> None:
             try:
-                ok = self.ensure_yolo_loaded()
+                if self.get_epoch() != warmup_epoch:
+                    return
+                ok = self.ensure_yolo_loaded(_bump_epoch=False)
                 if ok:
                     dummy = np.zeros((64, 64, 3), dtype=np.uint8)
                     self.predict_yolo(dummy)
                     logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 已就緒，Gemma-4 並行載入中)。")
                 else:
                     with self._state_lock:
-                        self._warmup_started = False
+                        if self._lifecycle_epoch == warmup_epoch:
+                            self._warmup_started = False
             except Exception as exc:
                 with self._state_lock:
-                    self._warmup_started = False
+                    if self._lifecycle_epoch == warmup_epoch:
+                        self._warmup_started = False
                 logger.debug(f"[ModelLifecycle] Background warmup skipped: {exc}")
 
         threading.Thread(
@@ -96,13 +105,23 @@ class ModelLifecycleManager:
             daemon=True,
         ).start()
 
-    def ensure_yolo_loaded(self, should_abort_fn: Any | None = None) -> bool:
+    def ensure_yolo_loaded(
+        self,
+        should_abort_fn: Any | None = None,
+        _bump_epoch: bool = True,
+    ) -> bool:
         """Loads YOLOv8 (`imgsz=640`) under `yolo_lock` without waiting on slow GGUF LLM init."""
         if callable(should_abort_fn) and should_abort_fn():
             return False
 
         with self._state_lock:
-            self._lifecycle_epoch += 1
+            if (
+                _bump_epoch
+                and self.yolo_model is None
+                and self.tactical_engine is None
+                and not self._llm_loading
+            ):
+                self._lifecycle_epoch += 1
 
         with self.yolo_lock:
             if callable(should_abort_fn) and should_abort_fn():
@@ -135,6 +154,15 @@ class ModelLifecycleManager:
                 self.yolo_model = loaded_yolo
         return True
 
+    def _safe_release_engine(self, engine: TacticalEngineProtocol) -> None:
+        """Releases a TacticalEngine instance and captures any cleanup exception cleanly."""
+        try:
+            engine.release()
+        except Exception as exc:
+            with self._state_lock:
+                self.last_release_error = str(exc)
+            logger.warning(f"⚠️ [ModelLifecycle] TacticalEngine release failed: {exc}")
+
     def ensure_llm_loaded_async(self, should_abort_fn: Any | None = None) -> None:
         """Loads local Gemma-4 GGUF on a deduplicated background daemon thread without blocking YOLO/HUD."""
         if self._engine_factory is None:
@@ -142,32 +170,54 @@ class ModelLifecycleManager:
         if callable(should_abort_fn) and should_abort_fn():
             return
         with self._state_lock:
-            if self.tactical_engine is not None or self._llm_loading:
+            if self.tactical_engine is not None or (
+                self._llm_loading and self._llm_loading_epoch == self._lifecycle_epoch
+            ):
                 return
+            expected_epoch = self._lifecycle_epoch
+            factory = self._engine_factory
             self._llm_loading = True
+            self._llm_loading_epoch = expected_epoch
 
         def _load_llm_worker() -> None:
+            loaded_engine: TacticalEngineProtocol | None = None
+            discard_engine: TacticalEngineProtocol | None = None
             try:
+                # Check 1: verify lifecycle generation & abort signal BEFORE calling expensive factory().
+                with self._state_lock:
+                    if self._lifecycle_epoch != expected_epoch:
+                        return
                 if callable(should_abort_fn) and should_abort_fn():
                     return
+
+                loaded_engine = factory()
+
+                # Check 2: verify lifecycle generation & abort signal BEFORE mounting self.tactical_engine.
                 with self.llm_lock:
-                    if self.tactical_engine is None and self._engine_factory is not None:
-                        if callable(should_abort_fn) and should_abort_fn():
-                            return
-                        loaded_engine = self._engine_factory()
-                        if callable(should_abort_fn) and should_abort_fn():
-                            try:
-                                loaded_engine.release()
-                            except Exception:
-                                pass
-                            self.purge_cuda_cache()
-                            return
+                    with self._state_lock:
+                        epoch_stale = self._lifecycle_epoch != expected_epoch
+                    aborted = callable(should_abort_fn) and bool(should_abort_fn())
+                    if epoch_stale or aborted or self.tactical_engine is not None:
+                        discard_engine = loaded_engine
+                        loaded_engine = None
+                    else:
                         self.tactical_engine = loaded_engine
+                        loaded_engine = None
             except Exception as exc:
                 logger.debug(f"[ModelLifecycle] Async LLM load note: {exc}")
             finally:
                 with self._state_lock:
-                    self._llm_loading = False
+                    if self._llm_loading_epoch == expected_epoch:
+                        self._llm_loading = False
+                        self._llm_loading_epoch = None
+                if discard_engine is not None:
+                    self._safe_release_engine(discard_engine)
+                    del discard_engine
+                    self.purge_cuda_cache()
+                    trim_process_memory()
+                elif loaded_engine is not None:
+                    self._safe_release_engine(loaded_engine)
+                    del loaded_engine
 
         threading.Thread(
             target=_load_llm_worker,
@@ -272,17 +322,18 @@ class ModelLifecycleManager:
             with self._state_lock:
                 if expected_epoch is not None and self._lifecycle_epoch != expected_epoch:
                     return False
+                self._lifecycle_epoch += 1
                 self._warmup_started = False
+                self._llm_loading = False
+                self._llm_loading_epoch = None
+                self.last_release_error = None
 
             engine = self.tactical_engine
             self.tactical_engine = None
             if engine is None:
                 return False
 
-            try:
-                engine.release()
-            except Exception as exc:
-                logger.debug(f"[ModelLifecycle] TacticalEngine release note: {exc}")
+            self._safe_release_engine(engine)
             del engine
 
             self.purge_cuda_cache()
@@ -305,7 +356,11 @@ class ModelLifecycleManager:
             with self._state_lock:
                 if expected_epoch is not None and self._lifecycle_epoch != expected_epoch:
                     return False
+                self._lifecycle_epoch += 1
                 self._warmup_started = False
+                self._llm_loading = False
+                self._llm_loading_epoch = None
+                self.last_release_error = None
 
             released_any = False
 
@@ -313,10 +368,7 @@ class ModelLifecycleManager:
             self.tactical_engine = None
             if engine is not None:
                 released_any = True
-                try:
-                    engine.release()
-                except Exception as exc:
-                    logger.debug(f"[ModelLifecycle] TacticalEngine release note: {exc}")
+                self._safe_release_engine(engine)
                 del engine
 
             yolo = self.yolo_model

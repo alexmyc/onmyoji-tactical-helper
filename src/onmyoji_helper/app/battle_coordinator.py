@@ -35,7 +35,7 @@ from onmyoji_helper.domain.models import (
     PipelineTelemetrySnapshot,
 )
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
-from onmyoji_helper.infra.capture_engine import CaptureEngine
+from onmyoji_helper.infra.capture_engine import OCCLUDED_BROWSER_WARNING, CaptureEngine
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager, TacticalEngineProtocol
 from onmyoji_helper.infra.paths import resolve_asset_path
 from onmyoji_helper.ui.battle_presenter import BattlePresenter
@@ -55,7 +55,7 @@ try:
     import win32gui as _win32gui
 
     win32gui = _win32gui
-except ImportError:
+except (ImportError, NotImplementedError, OSError):
     pass
 
 logger = logging.getLogger("OnmyojiHelper")
@@ -1158,6 +1158,18 @@ class AITacticalManager:
                 self._bypass_trigger_attempts += 1
                 self._bypass_last_click_ts = current_time
                 return True
+            if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
+                self._bypass_saw_hidden = True
+                self._bypass_turn_advanced = True
+                self._pending_auto_restore = True
+                self._bypass_state = "RESTORING"
+                self._bypass_restore_started_ts = current_time
+                self._bypass_restore_attempts = 0
+                self._bypass_last_click_ts = 0.0
+                self._set_auto_status_message(
+                    "⏳ [紅色全自動] 切換自動後進入動畫過場，待按鈕恢復後自動切回手動..."
+                )
+                return True
             self._bypass_state = "IDLE"
             return False
 
@@ -1514,6 +1526,47 @@ class AITacticalManager:
                 else:
                     frame = clicker.capture_frame(hwnd, need_gray=False)
                 if frame is None:
+                    if self.sandbox_mode and getattr(clicker, "last_capture_occluded", False):
+                        if not windows_ensured:
+                            self.presenter.ensure_windows(
+                                root_window=root_window,
+                                show_overlay=False,
+                                on_closed_by_user=self.on_ui_closed_by_user,
+                                is_cancelled_fn=self._is_cancelled,
+                                game_hwnd=hwnd,
+                                is_red_mode=self.auto_battle_enabled,
+                                on_panel_hidden=self._on_fullscreen_panel_hidden,
+                                show_telemetry_strip=True,
+                                allow_background_overlay=True,
+                            )
+                            windows_ensured = True
+                        if self.show_overlay:
+                            self.presenter.hide_overlay(root_window)
+                        self.presenter.schedule_advice_text(
+                            root_window,
+                            f"⚠️ {OCCLUDED_BROWSER_WARNING}",
+                            is_cancelled_fn=self._is_cancelled,
+                        )
+                        occ_telem = PipelineTelemetrySnapshot(
+                            mode="virtual_red" if self.auto_battle_enabled else "yellow",
+                            frame_ms=0.0,
+                            vision_backend=OCCLUDED_BROWSER_WARNING,
+                            target_window=win_title,
+                            is_my_turn=False,
+                            virtual_clicks=int(self.auto_executor.virtual_clicks_count),
+                            physical_clicks=0,
+                        )
+                        self.presenter.schedule_telemetry(
+                            root_window, occ_telem, self._is_cancelled
+                        )
+                        if callable(self._telemetry_callback):
+                            try:
+                                self._telemetry_callback(occ_telem)
+                            except Exception:
+                                pass
+                        self._wake_event.wait(timeout=0.35)
+                        self._wake_event.clear()
+                        continue
                     self._wake_event.wait(timeout=0.25)
                     self._wake_event.clear()
                     continue

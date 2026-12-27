@@ -737,4 +737,53 @@ def test_bypass_restore_pending_timeout_and_manual_interrupt_warnings(
     assert mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in mgr4.latest_auto_action_text
     assert any(mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
 
+    # 3. `v2.1.1` Fix #2: TRIGGERING -> HIDDEN (cutscene immediately after Auto click)
+    #    transfers cleanly into RESTORING with _pending_auto_restore=True and restores MANUAL.
+    mgr5, ctrl5 = _build_mgr()
+    clicks.clear()
+    mgr5._bypass_state = "TRIGGERING"
+    mgr5._bypass_last_click_ts = 0.0
+    mgr5._bypass_saw_hidden = False
+    mgr5._bypass_turn_advanced = False
+    sim_state[0] = AutoModeState.HIDDEN
+    assert mgr5._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 300.0) is True
+    assert mgr5._bypass_state == "RESTORING"
+    assert mgr5._pending_auto_restore is True
+    assert mgr5._bypass_saw_hidden is True
+    assert "切換自動後進入動畫過場" in mgr5.latest_auto_action_text
+
+    # Reappearing AUTO triggers restore click -> next frame MANUAL exits bypass cleanly
+    sim_state[0] = AutoModeState.AUTO
+    assert mgr5._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 301.0) is True
+    assert len(clicks) == 1
+    sim_state[0] = AutoModeState.MANUAL
+    assert mgr5._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 301.5) is True
+    assert mgr5._bypass_state == "IDLE"
+    assert mgr5._pending_auto_restore is False
+    assert ctrl5.current_mode == "red"
+
+    # 3b. TRIGGERING -> HIDDEN followed by >= 12.0s prolonged HIDDEN triggers safe downgrade + warn
+    mgr5._bypass_state = "TRIGGERING"
+    mgr5._bypass_last_click_ts = 0.0
+    sim_state[0] = AutoModeState.HIDDEN
+    assert mgr5._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 400.0) is True
+    assert mgr5._bypass_state == "RESTORING"
+    assert mgr5._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 412.5) is True
+    assert ctrl5.current_mode == "yellow"
+    assert mgr5.auto_battle_enabled is False
+    assert mgr5.AUTO_MODE_RESTORE_FAIL_WARN in mgr5.latest_auto_action_text
+
+    # 3c. TRIGGERING -> HIDDEN followed by F12 emergency brake warns user to restore manual control
+    mgr6, _ctrl6 = _build_mgr()
+    status_updates.clear()
+    mgr6._bypass_state = "TRIGGERING"
+    mgr6._bypass_last_click_ts = 0.0
+    sim_state[0] = AutoModeState.HIDDEN
+    assert mgr6._step_red_mode_auto_bypass(999, frame, w, h, CropOffset(0, 0, w, h), True, 500.0) is True
+    mgr6.disable_auto_battle("F12")
+    assert mgr6._bypass_state == "IDLE"
+    assert mgr6._pending_auto_restore is False
+    assert mgr6.AUTO_MODE_MANUAL_RESTORE_WARN in mgr6.latest_auto_action_text
+    assert any(mgr6.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
+
 

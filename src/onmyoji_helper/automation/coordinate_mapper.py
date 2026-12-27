@@ -26,7 +26,7 @@ try:
     import win32gui as _win32gui
 
     win32gui = _win32gui
-except ImportError:
+except (ImportError, NotImplementedError, OSError):
     pass
 
 logger = logging.getLogger("OnmyojiHelper")

@@ -26,25 +26,32 @@ try:
     from PIL import ImageGrab as _ImageGrab
 
     ImageGrab = _ImageGrab
-except ImportError:
+except (ImportError, OSError):
     pass
 
 try:
     import pygetwindow as _gw
+
+    gw = _gw
+except (ImportError, NotImplementedError, OSError):
+    pass
+
+try:
     import win32con as _win32con
     import win32gui as _win32gui
     import win32process as _win32process
     import win32ui as _win32ui
 
-    gw = _gw
     win32con = _win32con
     win32gui = _win32gui
     win32process = _win32process
     win32ui = _win32ui
-except ImportError:
+except (ImportError, NotImplementedError, OSError):
     pass
 
 logger = logging.getLogger("OnmyojiHelper")
+
+OCCLUDED_BROWSER_WARNING: str = "Target browser window occluded — bring YouTube window to front"
 
 EXCLUDED_WINDOW_KEYWORDS: tuple[str, ...] = (
     "Google Chrome",
@@ -181,6 +188,96 @@ def _trim_flat_browser_strips(
     return vx0_s, vy0_s, vx1_s, vy1_s
 
 
+def _trim_theater_or_light_browser_frame(
+    base_gray: np.ndarray,
+) -> tuple[int, int, int, int] | None:
+    """Extracts the active player box from Light-Mode or Theater-Mode YouTube watch pages."""
+    bh, bw = base_gray.shape[:2]
+    if bw < 480 or bh < 300:
+        return None
+
+    row_slice = base_gray[:, : max(1, bw - 20)]
+    row_white = np.mean(row_slice > 240, axis=1)
+    row_std = np.std(row_slice, axis=1)
+    row_mean = np.mean(row_slice, axis=1)
+
+    pure_white_rows = (row_white >= 0.88) & (row_std < 12.0)
+    y_bot_white: int | None = None
+    run = 0
+    for y in range(int(bh * 0.45), bh):
+        if pure_white_rows[y]:
+            run += 1
+            if run >= 5:
+                y_bot_white = y - run + 1
+                break
+        else:
+            run = 0
+
+    if y_bot_white is None:
+        return None
+
+    vy1 = y_bot_white
+    for step in range(1, 11):
+        yr = y_bot_white - step
+        if yr <= int(bh * 0.36):
+            break
+        if row_std[yr] < 12.0 and (row_mean[yr] < 32.0 or abs(row_mean[yr] - 105.0) < 35.0):
+            vy1 = yr
+        else:
+            break
+
+    vy0 = 0
+    max_top = max(0, min(vy1 - int(bh * 0.36), int(bh * 0.22)))
+    if max_top > 0:
+        flat_top = (row_std[:max_top] < 12.0) & (
+            (row_mean[:max_top] < 40.0) | (row_mean[:max_top] > 235.0)
+        )
+        if np.any(flat_top):
+            last_flat = int(np.flatnonzero(flat_top)[-1])
+            if last_flat >= 4:
+                vy0 = last_flat + 1
+
+    vx0, vx1 = 0, bw
+    col_slice = base_gray[vy0:vy1, :]
+    col_mean = np.mean(col_slice, axis=0)
+    col_white = np.mean(col_slice > 240, axis=0)
+
+    for x in range(0, int(bw * 0.25)):
+        if col_white[x] >= 0.85:
+            vx0 = x + 1
+        else:
+            break
+
+    gutter_start = int(bw * 0.42)
+    white_cols = col_white[gutter_start:] >= 0.85
+    if np.any(white_cols):
+        gutter_run = 0
+        for idx, is_w in enumerate(white_cols):
+            if is_w:
+                gutter_run += 1
+                if gutter_run >= 6:
+                    vx1 = gutter_start + idx - gutter_run + 1
+                    break
+            else:
+                gutter_run = 0
+
+    for x in range(vx1 - 1, max(vx0 + gutter_start, vx1 - 24), -1):
+        if col_mean[x] >= 195.0:
+            vx1 = x
+        else:
+            break
+
+    vw, vh = vx1 - vx0, vy1 - vy0
+    if vw < int(bw * 0.42) or vh < int(bh * 0.36):
+        return None
+    if (vw * vh) > int(0.90 * bw * bh):
+        return None
+    aspect = vw / float(max(1, vh))
+    if not (1.45 <= aspect <= 2.48):
+        return None
+    return vx0, vy0, vx1, vy1
+
+
 def crop_video_viewport(
     img_bgr: np.ndarray,
     temp_gray: np.ndarray,
@@ -198,6 +295,23 @@ def crop_video_viewport(
     bh, bw = base_bgr.shape[:2]
     if bw < 480 or bh < 300:
         return base_bgr, (base_gray if need_gray else None), base_crop
+
+    light_box = _trim_theater_or_light_browser_frame(base_gray)
+    if light_box is not None:
+        lx0, ly0, lx1, ly1 = light_box
+        out_bgr = base_bgr[ly0:ly1, lx0:lx1]
+        out_gray = base_gray[ly0:ly1, lx0:lx1] if need_gray else None
+        raw_h, raw_w = img_bgr.shape[:2]
+        return (
+            out_bgr,
+            out_gray,
+            CropOffset(
+                x0=base_crop.x0 + lx0,
+                y0=base_crop.y0 + ly0,
+                client_w=(base_crop.client_w or raw_w),
+                client_h=(base_crop.client_h or raw_h),
+            ),
+        )
 
     # Compute local high-frequency texture BEFORE downscaling so fullscreen noise isn't smoothed into flat gray
     local_blur = cv2.GaussianBlur(base_gray, (5, 5), 0)
@@ -333,6 +447,7 @@ class CaptureEngine:
         """
         self.target_title: str = target_title
         self._last_err_log_time: float = 0.0
+        self.last_capture_occluded: bool = False
 
     def find_windows(self) -> list[Any]:
         """Searches desktop windows matching the target game title while excluding browsers/editors."""
@@ -419,6 +534,50 @@ class CaptureEngine:
         except Exception:
             return None
 
+    @classmethod
+    def is_client_region_occluded(cls, hwnd: int, width: int, height: int) -> bool:
+        """Checks via `WindowFromPoint` whether another opaque window covers the client area."""
+        if not hwnd or width <= 0 or height <= 0 or win32gui is None:
+            return False
+        try:
+            sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
+            if win32con is not None:
+                target_root = int(win32gui.GetAncestor(hwnd, win32con.GA_ROOT) or hwnd)
+            else:
+                target_root = int(hwnd)
+
+            sample_ratios = (
+                (0.50, 0.50),
+                (0.30, 0.35),
+                (0.70, 0.35),
+                (0.30, 0.65),
+                (0.70, 0.65),
+            )
+            occluded_count = 0
+            for idx, (rx, ry) in enumerate(sample_ratios):
+                px = int(sx + width * rx)
+                py = int(sy + height * ry)
+                pt_hwnd = int(win32gui.WindowFromPoint((px, py)) or 0)
+                if not pt_hwnd:
+                    continue
+                if win32con is not None:
+                    pt_root = int(win32gui.GetAncestor(pt_hwnd, win32con.GA_ROOT) or pt_hwnd)
+                else:
+                    pt_root = pt_hwnd
+                if pt_root == target_root:
+                    continue
+                pt_title = str(win32gui.GetWindowText(pt_root) or "").lower()
+                if "onmyoji target overlay" in pt_title:
+                    continue
+                if idx == 0:
+                    return True
+                occluded_count += 1
+                if occluded_count >= 2:
+                    return True
+            return False
+        except Exception:
+            return False
+
     def capture_frame(
         self,
         hwnd: int,
@@ -428,6 +587,7 @@ class CaptureEngine:
         allow_video_viewport_crop: bool = False,
     ) -> CaptureFrame | None:
         """Captures a window frame via GDI BitBlt and preserves exact border-crop offsets."""
+        self.last_capture_occluded = False
         hwnd_dc = None
         mfc_dc = None
         save_dc = None
@@ -458,8 +618,7 @@ class CaptureEngine:
             save_dc.BitBlt((0, 0), (width, height), mfc_dc, (0, 0), win32con.SRCCOPY)
 
             signed_ints_array = save_bitmap.GetBitmapBits(True)
-            img = np.frombuffer(signed_ints_array, dtype="uint8")
-            img.shape = (height, width, 4)
+            img = np.frombuffer(signed_ints_array, dtype="uint8").reshape((height, width, 4))
 
             img_bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
             temp_gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
@@ -472,8 +631,7 @@ class CaptureEngine:
                         pw_ok = int(user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 2))
                         if pw_ok:
                             pw_bits = save_bitmap.GetBitmapBits(True)
-                            pw_arr = np.frombuffer(pw_bits, dtype="uint8")
-                            pw_arr.shape = (height, width, 4)
+                            pw_arr = np.frombuffer(pw_bits, dtype="uint8").reshape((height, width, 4))
                             pw_bgr = cv2.cvtColor(pw_arr, cv2.COLOR_BGRA2BGR)
                             pw_gray = cv2.cvtColor(pw_bgr, cv2.COLOR_BGR2GRAY)
                             if float(np.std(pw_gray)) >= 2.0:
@@ -481,20 +639,26 @@ class CaptureEngine:
                     except Exception as exc:
                         logger.debug(f"[CaptureEngine] PrintWindow fallback note: {exc}")
 
-                if float(np.std(temp_gray)) < 2.0 and ImageGrab is not None:
-                    try:
-                        sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
-                        grabbed = ImageGrab.grab(
-                            bbox=(sx, sy, sx + width, sy + height), all_screens=True
-                        )
-                        grab_bgr = cv2.cvtColor(np.asarray(grabbed), cv2.COLOR_RGB2BGR)
-                        if grab_bgr.shape[:2] != (height, width):
-                            grab_bgr = cv2.resize(grab_bgr, (width, height), interpolation=cv2.INTER_LINEAR)
-                        grab_gray = cv2.cvtColor(grab_bgr, cv2.COLOR_BGR2GRAY)
-                        if float(np.std(grab_gray)) >= 2.0:
-                            img_bgr, temp_gray = grab_bgr, grab_gray
-                    except Exception as exc:
-                        logger.debug(f"[CaptureEngine] ImageGrab fallback note: {exc}")
+                if float(np.std(temp_gray)) < 2.0:
+                    if self.is_client_region_occluded(hwnd, width, height):
+                        self.last_capture_occluded = True
+                        return None
+                    if ImageGrab is not None:
+                        try:
+                            sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
+                            grabbed = ImageGrab.grab(
+                                bbox=(sx, sy, sx + width, sy + height), all_screens=True
+                            )
+                            grab_bgr = cv2.cvtColor(np.asarray(grabbed), cv2.COLOR_RGB2BGR)
+                            if grab_bgr.shape[:2] != (height, width):
+                                grab_bgr = cv2.resize(
+                                    grab_bgr, (width, height), interpolation=cv2.INTER_LINEAR
+                                )
+                            grab_gray = cv2.cvtColor(grab_bgr, cv2.COLOR_BGR2GRAY)
+                            if float(np.std(grab_gray)) >= 2.0:
+                                img_bgr, temp_gray = grab_bgr, grab_gray
+                        except Exception as exc:
+                            logger.debug(f"[CaptureEngine] ImageGrab fallback note: {exc}")
 
             if allow_video_viewport_crop:
                 out_bgr, out_gray, crop_offset = crop_video_viewport(

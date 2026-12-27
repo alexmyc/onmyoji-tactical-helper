@@ -3,37 +3,37 @@
 *An independent personal Windows desktop systems project combining custom `YOLOv8n` 2D-affine spatial tracking, non-destructive 6th-unit Onmyoji add-ons, CPU `RapidOCR`, symbolic XMind counter-pick trees, and optional local quantized Gemma-4 LLM advice with post-match RAM cleanup inside a unidirectional 7-layer modular Python architecture.*
 
 [![CI](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml)
-[![Release v2.1.0](https://img.shields.io/badge/Release-v2.1.0-2EA043?logo=github)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.1.0)
+[![Release v2.1.1](https://img.shields.io/badge/Release-v2.1.1-2EA043?logo=github)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.1.1)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![YOLOv8n](https://img.shields.io/badge/Vision-YOLOv8n%20%2B%202D%20Affine-00B4D8)](docs/model_artifacts/)
 [![Gemma-4 GGUF](https://img.shields.io/badge/Edge%20LLM-Gemma--4%20GGUF-FF6F00)](https://github.com/abetlen/llama-cpp-python)
 [![RapidOCR](https://img.shields.io/badge/OCR-RapidOCR-2ECC71)](https://github.com/RapidAI/RapidOCR)
-[![Tests & Coverage](https://img.shields.io/badge/Tests-111%20Passing%20(82.91%25%20Scoped%20Core%20Cov)-brightgreen)](pyproject.toml)
+[![Tests & Coverage](https://img.shields.io/badge/Tests-114%20Passing%20(82.91%25%20Scoped%20Core%20Cov)-brightgreen)](pyproject.toml)
 [![ISO Practices](https://img.shields.io/badge/Governance-Self--Mapped%20ISO%20Practices-0A66C2)](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance)
 
 ---
 
 ## Overview
 
-**Onmyoji Tactical Helper (`v2.1.0`)** is a **personal Windows desktop computer-vision and decision-support project** built to study how multimodal perception (`YOLOv8n` + CPU `RapidOCR` + radial-bezel heuristics + weightless OpenCV sandbox fallback), symbolic drafting trees, optional local quantized LLM commentary, mixed-DPI Win32 compositing, and user-space input automation can run alongside a live client or recorded YouTube browser window—without external LLM API calls, lowering background process priority (`BELOW_NORMAL`) to limit contention, and enforcing strict dual-track isolation so the public evaluation sandbox blocks all physical OS clicks.
+**Onmyoji Tactical Helper (`v2.1.1`)** is a **personal Windows desktop computer-vision and decision-support project** built to study how multimodal perception (`YOLOv8n` + CPU `RapidOCR` + radial-bezel heuristics + weightless OpenCV sandbox fallback), symbolic drafting trees, optional local quantized LLM commentary, mixed-DPI Win32 compositing, and user-space input automation can run alongside a live client or recorded YouTube browser window—without external LLM API calls, lowering background process priority (`BELOW_NORMAL`) to limit contention, and enforcing strict dual-track isolation so the public evaluation sandbox blocks all physical OS clicks.
 
 | Engineering Dimension | Implementation & Measured Baseline (Host- & Sample-Scoped) |
 | :--- | :--- |
-| **Modular Architecture** | Unidirectional **7-layer Python 3.12 package** (`37` layered modules across `45` Mypy-verified source files, `TacticalEngineProtocol` DI decoupling `infra/` from `decision/`, structural `DeterministicActionPlan` / `LLMAdviceResult` boundary, `37/37` Cython `.pyd` Source Code Hardening binaries) |
-| **5v5 Vision + Weightless Sandbox Fallback** | Custom `YOLOv8n` (**`99.5%` `mAP@50` on a 20-box validation split**, Epoch 98 checkpoint metric) + core `StateParser` (`0.247 ms` synthetic P50 / `0.36 ms` recorded P50; wrapped by `onmyoji_spatial_addon.py` at `0.05 ms` recorded P50); weightless `detect_weightless_combat_boxes()` keeps `eval-sandbox` interactive without `best.pt` |
-| **Appearance-Agnostic 6th Unit & Bypass** | `0.72R` inner-circle + HSV 6th-unit portrait learning + cached 2-char skill-badge OCR (**`13/13`** synthetic/recorded protagonist matrix); `AutoModeButtonDetector` (**`18/18` observed on clean offline recorded 1080p frames**) supporting `Manual -> Auto -> Manual` recovery + `12s` `pending_auto_restore` cap |
-| **Dual-Source YouTube HR Sandbox (`v2.1.0`)** | Public `eval-sandbox` attaches to Chrome/Edge YouTube windows (`PrintWindow` / `ImageGrab` DWM fallback + `crop_video_viewport`), pairs **Virtual Red Mode (`0` physical `SendInput` clicks)** with HUD virtual click reticles + `[Virtual Execution Log]` (`SANDBOX DRY-RUN: Physical Click Blocked`) and a live **Pipeline Telemetry Strip**, plus built-in offline scenarios |
+| **Modular Architecture** | Unidirectional **7-layer Python 3.12 package** (`37` layered modules across `45` Mypy-verified source files, `TacticalEngineProtocol` DI decoupling `infra/` from `decision/`, epoch-guarded async LLM cancellation, structural `DeterministicActionPlan` / `LLMAdviceResult` boundary, `37/37` Cython `.pyd` Source Code Hardening binaries) |
+| **5v5 Vision + Weightless Sandbox Fallback** | Custom `YOLOv8n` (**`99.5%` `mAP@50` on a 20-box validation split**, Epoch 98 checkpoint metric) + core `StateParser` (`0.263 ms` synthetic P50 / `0.36 ms` recorded P50; wrapped by `onmyoji_spatial_addon.py` at `0.05 ms` recorded P50); weightless `detect_weightless_combat_boxes()` keeps `eval-sandbox` interactive without `best.pt` |
+| **Appearance-Agnostic 6th Unit & Bypass** | `0.72R` inner-circle + HSV 6th-unit portrait learning + cached 2-char skill-badge OCR (**`13/13`** synthetic/recorded protagonist matrix); `AutoModeButtonDetector` (**`18/18` observed on clean offline recorded 1080p frames**) supporting `Manual -> Auto -> Manual` recovery (including `TRIGGERING -> HIDDEN` cutscene handoff) + `12s` `pending_auto_restore` cap |
+| **Dual-Source YouTube HR Sandbox (`v2.1.1`)** | Public `eval-sandbox` attaches to Chrome/Edge YouTube windows (`PrintWindow` / `ImageGrab` DWM fallback guarded by Win32 `WindowFromPoint` occlusion checks + Light/Theater/Dark `crop_video_viewport`), pairs **Virtual Red Mode (`0` physical `SendInput` clicks)** with HUD virtual click reticles + `[Virtual Execution Log]` (`SANDBOX DRY-RUN: Physical Click Blocked`) and a live **Pipeline Telemetry Strip**, plus built-in offline scenarios |
 | **Offline 9-Match Stress Sample** | **`13.13 ms` recorded-frame E2E P50** (`0.41%–0.66%` projected 4-FPS host CPU, **`100.0%`** opp `5/5`-or-grace retention) observed across **9 consecutive offline recorded 1080p match cycles (`105` unique battle frames, `39.85s`, `RTX 3080 Laptop GPU`, `Windows 10`)** |
-| **Local LLM Memory Reclamation** | Explicit **`Llama.close()` + CUDA cache purge + Win32 working-set trim**: **`2,746.4–2,746.9 MB`** private commit freed per unload cycle (`scripts/run_benchmarks.py`) and **`2,756.34 MB`** Peak RSS reclaimed (`+0.30 MB` drift across `9/9` unloads on the test host) |
-| **Scoped Tests & Governance** | **`111/111` passing tests** (**`82.91%` scoped core coverage** across `4,447` statements across `13` test modules; GUI, Win32 wrappers, and LLM engine omitted per [pyproject.toml](pyproject.toml)), `110 passed / 1 skipped` in `1024x768` Windows CI simulation, `80 passed / 10 skipped` in Headless Linux simulation, Zero-Log by default frozen `.exe` checks |
+| **Local LLM Memory Reclamation** | Explicit **`Llama.close()` + CUDA cache purge + Win32 working-set trim**: **`2,745.4–2,746.5 MB`** private commit freed per unload cycle (`scripts/run_benchmarks.py`) and **`2,756.34 MB`** Peak RSS reclaimed (`+0.30 MB` drift across `9/9` unloads on the test host) |
+| **Scoped Tests & Governance** | **`114/114` passing tests** (**`82.91%` scoped core coverage** across `4,448` statements across `13` test modules; GUI, Win32 wrappers, and LLM engine omitted per [pyproject.toml](pyproject.toml)), **`83 passed / 10 skipped`** (`78.08%` cov, `0` stubs) in simulated Headless Linux, Zero-Log by default frozen `.exe` checks |
 
 ### 60-Second HR Live Evaluation Guide (YouTube Video / No Game Client Required)
 
 Hiring managers and technical reviewers can evaluate the full pipeline on any public *Onmyoji* PvP video on YouTube without installing the game client, GPU weights, or credentials:
 
-1. **Launch Portable Sandbox**: Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) (`133.8 MB`), unzip, and double-click **`OnmyojiHelper.exe`** (`0` `.env`, `0` UAC prompt, `Zero-Log by default`, bundled CPU `RapidOCR` + `PIL.ImageGrab`). *(Or run cross-platform from source via `pip install numpy opencv-python && python run_app.py --demo`.)*
-2. **Choose Input Source**: Leave **Built-in Offline Scenarios** selected to step through Ban/Pick counter-chains and 5v5 turns with zero external windows, **or** open any 16:9 *Onmyoji* PvP YouTube video in Chrome/Edge, click **Live Window Capture (YouTube / Video)**, pick the browser window (or use **Pick Foreground (3s)**), and click **Start Live Capture** (`crop_video_viewport` trims browser tabs/margins automatically while leaving fullscreen 1:1).
+1. **Launch Portable Sandbox**: Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) (`133.8 MB`, [SHA-256 checksum](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip.sha256)), unzip, and double-click **`OnmyojiHelper.exe`** (`0` `.env`, `0` UAC prompt, `Zero-Log by default`, bundled CPU `RapidOCR` + `PIL.ImageGrab`). *(Or run cross-platform from source via `pip install numpy opencv-python && python run_app.py --demo`.)*
+2. **Choose Input Source**: Leave **Built-in Offline Scenarios** selected to step through Ban/Pick counter-chains and 5v5 turns with zero external windows, **or** open any 16:9 *Onmyoji* PvP YouTube video in Chrome/Edge, click **Live Window Capture (YouTube / Video)**, pick the browser window (or use **Pick Foreground (3s)**), and click **Start Live Capture** (`crop_video_viewport` trims browser headers, watch-page sidebars, and margins automatically while leaving fullscreen 1:1; if another window covers the browser during desktop fallback, capture pauses safely and reports `Target browser window occluded — bring YouTube window to front`).
 3. **Test All Three Modes Safely (`0` Physical Clicks Guaranteed)**:
    - **Green Mode**: Runs live Ban/Pick CPU `RapidOCR` and XMind counter-pick recommendations (`0` HUD overlay, `0` clicks).
    - **Yellow Mode**: Engages weightless OpenCV geometric unit detection (`detect_weightless_combat_boxes`, no `best.pt` required) + turn/skill detection + `AITacticalUI` (`0` HUD overlay, `0` clicks).
@@ -54,10 +54,11 @@ Hiring managers and technical reviewers can evaluate the full pipeline on any pu
 
 ---
 
-## Key Engineering Highlights (`v2.1.0`)
+## Key Engineering Highlights (`v2.1.1`)
 
-- **Dual-Source YouTube HR Evaluation Sandbox & Virtual Red Mode (`ui/demo_sandbox.py`, `automation/battle_executor.py`, `infra/capture_engine.py`, `vision/onmyoji_spatial_addon.py`)**
-  - Strictly isolated to `eval-sandbox` (`sandbox_mode=True` / `sandbox_virtual_mode=True`, both defaulting to `False` on live builds): attaches to any desktop browser/video window (`CaptureEngine.list_capturable_windows`, 3-second foreground picker, DWM `PrintWindow` / `ImageGrab` fallback, and `crop_video_viewport` stripping browser tabs/margins around 16:9 YouTube players).
+- **Dual-Source YouTube HR Evaluation Sandbox, Occlusion Guard & Virtual Red Mode (`ui/demo_sandbox.py`, `automation/battle_executor.py`, `infra/capture_engine.py`, `vision/onmyoji_spatial_addon.py`)**
+  - Strictly isolated to `eval-sandbox` (`sandbox_mode=True` / `sandbox_virtual_mode=True`, both defaulting to `False` on live builds): attaches to any desktop browser/video window (`CaptureEngine.list_capturable_windows`, 3-second foreground picker, DWM `PrintWindow` / `ImageGrab` fallback guarded by Win32 `WindowFromPoint` 5-point occlusion detection emitting `Target browser window occluded — bring YouTube window to front`, and `crop_video_viewport` handling Light-Mode, Theater-Mode, and Dark-Mode YouTube watch layouts cleanly; verified across a real 2026-12-24 1080p60 PvP video [`QCqmHMahrNs`](https://www.youtube.com/watch?v=QCqmHMahrNs)).
+  - Guarded optional platform imports (`except (ImportError, NotImplementedError, OSError)`) keep `pygetwindow` and `pywin32` clean on native Headless Linux without custom stubs (`83 passed / 10 skipped`, `78.08%` coverage).
   - When `best.pt` is absent in `eval-sandbox`, `AITacticalManager` falls back seamlessly to `detect_weightless_combat_boxes()` (OpenCV HP-bar + edge-saliency 5v5 anchor refinement) while bundled CPU-only `RapidOCR` runs live Ban/Pick & badge OCR (with graceful `ImportError` degradation on minimal installs).
   - **Virtual Red Mode (`0` OS Physical Clicks)**: `_humanized_click()` and `click_normalized_point()` hard-block `SendInput`; `BattleOverlayUI.draw_virtual_click_plan()` renders cyan/red virtual skill-and-target click reticles plus `SANDBOX DRY-RUN | VIRTUAL RED MODE | 0 PHYSICAL CLICKS`, `AITacticalUI` displays `[Virtual Execution Log]` with `SANDBOX DRY-RUN: Physical Click Blocked`, and the **Pipeline Telemetry Strip** tracks mode, frame latency, active vision backend, and guardrail status.
 
@@ -72,7 +73,7 @@ Hiring managers and technical reviewers can evaluate the full pipeline on any pu
 
 - **Red Mode `Manual -> Auto -> Manual` Stall Recovery & Execution Guards (`vision/auto_mode_detector.py`, `automation/battle_executor.py`, `decision/llm_engine.py`)**
   - Reduces stalled Red Mode turns caused by transient camera or VFX hiccups: at `BYPASS_TRIGGER_ATTEMPTS = 3`, `AutoModeButtonDetector` inspects the bottom-left toggle region (`0.00..0.18W, 0.78..0.995H`) cross-checked against the bottom-right 6-portrait auto-skill bar (`0.50..0.995W, 0.925..0.998H`)—matching **`18/18`** clean offline recorded 1080p frames (`13` multi-theme samples at `106.94 ms` warm P50 + `5` 1080p60 frames at `52.1–54.9 ms` warm). When external UI/chat overlays obscure the bottom-left corner, the detector safely returns `HIDDEN` (`0` false `AUTO` triggers) rather than mis-clicking.
-  - A non-blocking `IDLE -> TRIGGERING -> WAITING_ADVANCE -> RESTORING` state machine toggles built-in Auto (`0.85s–2.60s` dwell until action-bar portrait advance `< 0.72`, cutscene transition, or timeout), retains a **`12.0s` `pending_auto_restore`** latch across prolonged `HIDDEN` animations (`MAX_BYPASS_PER_TURN = 1`, `MAX_CONSECUTIVE_BYPASSES = 2`), warns the user to restore manual control if interrupted by `F12` or mode switches, aborts single-target calls before clicking any skill icon when `target_mapped is None`, and separates LLM text (`LLMAdviceResult`) from click plans (`DeterministicActionPlan`).
+  - A non-blocking `IDLE -> TRIGGERING -> WAITING_ADVANCE -> RESTORING` state machine toggles built-in Auto (`0.85s–2.60s` dwell until action-bar portrait advance `< 0.72`, cutscene transition, or timeout), handles immediate `TRIGGERING -> HIDDEN` cutscene handoffs into `RESTORING`, retains a **`12.0s` `pending_auto_restore`** latch across prolonged `HIDDEN` animations (`MAX_BYPASS_PER_TURN = 1`, `MAX_CONSECUTIVE_BYPASSES = 2`), warns the user to restore manual control if interrupted by `F12` or mode switches, aborts single-target calls before clicking any skill icon when `target_mapped is None`, and separates LLM text (`LLMAdviceResult`) from click plans (`DeterministicActionPlan`).
 
 - **Cold-Start Warmup, Strict Draft Interlocking & Non-Blocking Battle Entry (`app/bootstrap.py`, `app/battle_coordinator.py`, `infra/model_lifecycle.py`, `decision/draft_fsm.py`)**
   - Pre-warms `RapidOCR` during startup idle time (`861.79 ms` once on the test host), triggers concurrent `YOLOv8n` (`imgsz=640`) + asynchronous `Gemma-4` (`LLMAsyncLoader`) background warmup once Ban/Pick begins (`prewarm_if_armed` for both Yellow and Red while preserving zero eager GGUF load in the idle lobby), and decouples battle entry (`ensure_battle_ready`) so HUD/rule decisions appear without blocking on GGUF initialization (`2.78 ms` readiness alongside a `1.5s` simulated LLM load).
@@ -83,7 +84,7 @@ Hiring managers and technical reviewers can evaluate the full pipeline on any pu
   - Re-applies `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST` and Z-order (`is_window_above`) on `BattleOverlayUI` across foreground focus changes and `withdraw()/deiconify()` cycles, handles `125%` DWM dark margins (`x0 < 12, y0 < 12`) in `crop_black_borders`, adds bounded cold-start partial-frame horizontal alignment (`2–4` units) + Turn-1 5-unit baseline retention, tightens Pathway-2 extrapolated `slot_1` closed-bezel verification (`hit >= 0.625, min_q >= 0.50, med_rad >= 62.0`) to suppress faint 3-skill background hallucinations, and applies a `±4px` position / `±3px` radius deadzone + EMA lock alongside off-turn skill-bar hiding.
 
 - **Explicit Local LLM Memory Cleanup & Dual Packaging Profiles**
-  - `ModelLifecycleManager` consumes `TacticalEngineProtocol` via constructor DI (`bootstrap.py` / `battle_coordinator.py`) with `llm_lock`-guarded state reads and post-join monotonic `_lifecycle_epoch` verification, calling **`Llama.close()`**, double `gc.collect()`, `torch.cuda.empty_cache()` + `ipc_collect()`, and Win32 `SetProcessWorkingSetSize(-1, -1)` at match settlement—freeing **`2,744.1–2,747.2 MB`** private commit in `scripts/run_benchmarks.py` (`2,756.34 MB` RSS in stress runs, **`+0.30 MB` drift across 9 unloads on the test host**).
+  - `ModelLifecycleManager` consumes `TacticalEngineProtocol` via constructor DI (`bootstrap.py` / `battle_coordinator.py`) with `llm_lock`-guarded state reads, double generation-epoch validation (`_lifecycle_epoch`) before `engine_factory()` and before mounting `tactical_engine` so `unload_all()` cancels in-flight async GGUF loads cleanly without blocking, exception-captured `engine.release()` logging (`last_release_error`), and post-join cleanup calling **`Llama.close()`**, double `gc.collect()`, `torch.cuda.empty_cache()` + `ipc_collect()`, and Win32 `SetProcessWorkingSetSize(-1, -1)`—freeing **`2,745.4–2,746.5 MB`** private commit in `scripts/run_benchmarks.py` (`2,756.34 MB` RSS in stress runs, **`+0.30 MB` drift across 9 unloads on the test host**).
   - Applies **BELOW_NORMAL** process priority, **Zero-Log by default** frozen runtime policy (`sys.frozen == True`, opt-in via `ONMYOJI_ENABLE_FILE_LOG=1`), `_overlay_generation`-isolated HUD callbacks, mixed-DPI projection (`100%–200%`), a **`50 ms` polling loop (`stop_event.wait(0.05)`)** for `F12`/`ESC` emergency stop (with OS-scheduled asynchronous `MainThread` HUD teardown), a 12-key `.env` packaging allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`) on `hardened-full`, and credential-free Cython 3.3 `.pyd` **Source Code Hardening** (`37/37` modules, not cryptographic encryption) on `eval-sandbox`.
 
 ---
@@ -176,20 +177,20 @@ Measured on Python `3.12.1` (`Windows 10 x64`, `AMD64 16 logical cores`) using a
 
 | Pipeline Stage (`scripts/run_benchmarks.py`) | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | P99 Stdev (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`xmind_counter_tree_scoring`** (viability decay + mirror check) | **`0.063`** | **`0.065`** | **`0.071`** | `0.063` | `0.004` |
+| **`xmind_counter_tree_scoring`** (viability decay + mirror check) | **`0.063`** | **`0.067`** | **`0.099`** | `0.064` | `0.015` |
 | **`shikigami_repo_lru_lookup`** (`@lru_cache` tag query) | **`< 0.001`** | **`< 0.001`** | **`< 0.001`** | `< 0.001` | `< 0.001` |
-| **`noisy_2d_affine_spatial_tracker`** (RANSAC affine + `O(5·K)` DP + EMA) | **`0.247`** | **`0.266`** | **`0.281`** | `0.247` | `0.081` |
-| **`mixed_dpi_coordinate_projection`** (`125% DPI` + `16:10` letterbox) | **`0.003`** | **`0.003`** | **`0.003`** | `0.003` | `0.000` |
-| **`draft_roi_motion_diff_gate`** (`120x80` `INTER_AREA` Gaussian absdiff gate) | **`0.432`** | **`0.448`** | **`0.486`** | `0.434` | `0.052` |
-| **`turn_detector_sobel_hsv_full_pass`** (`1280x720` Hough + radial bezel + HSV) | **`2.107`** | **`2.332`** | **`2.452`** | `2.124` | `0.634` |
-| **`e2e_synthetic_frame_to_hud`** (`1280x720` Frame -> CV + Rule + HUD + `125%` DPI) | **`2.510`** | **`2.927`** | **`3.352`** | `2.608` | `1.086` |
+| **`noisy_2d_affine_spatial_tracker`** (RANSAC affine + `O(5·K)` DP + EMA) | **`0.263`** | **`0.289`** | **`0.362`** | `0.264` | `0.042` |
+| **`mixed_dpi_coordinate_projection`** (`125% DPI` + `16:10` letterbox) | **`0.003`** | **`0.003`** | **`0.004`** | `0.003` | `0.001` |
+| **`draft_roi_motion_diff_gate`** (`120x80` `INTER_AREA` Gaussian absdiff gate) | **`0.455`** | **`0.481`** | **`0.523`** | `0.459` | `0.013` |
+| **`turn_detector_sobel_hsv_full_pass`** (`1280x720` Hough + radial bezel + HSV) | **`2.164`** | **`2.871`** | **`3.395`** | `2.278` | `0.454` |
+| **`e2e_synthetic_frame_to_hud`** (`1280x720` Frame -> CV + Rule + HUD + `125%` DPI) | **`2.540`** | **`3.169`** | **`3.729`** | `2.655` | `0.308` |
 
-- **Idle Diff-Gate Polling CPU (`idle_polling_cpu`)**: A batched `200`-poll loop normalized to a `1.2s` sleep-mode interval measured **`0.3906 ms/poll`** (`0.0326%` single-core CPU / **`0.0020%`** host-normalized across `16` logical cores). This isolates the image-diff gate only (excluding desktop `BitBlt` capture or Tkinter GUI redraws) and does not represent zero system load.
+- **Idle Diff-Gate Polling CPU (`idle_polling_cpu`)**: A batched `200`-poll loop normalized to a `1.2s` sleep-mode interval measured **`0.4688 ms/poll`** (`0.0391%` single-core CPU / **`0.0024%`** host-normalized across `16` logical cores). This isolates the image-diff gate only (excluding desktop `BitBlt` capture or Tkinter GUI redraws) and does not represent zero system load.
 
 | Match Cycle (`gemma-4-E2B-it-Q4_K_M.gguf`, `2.89 GB`, Test Host) | Load (s) | Unload (s) | Loaded Private (MB) | Unloaded Private (MB) | Reclaimed Private (MB) | Loaded WS (MB) | Unloaded WS (MB) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Cycle 1** | `4.411` | `0.569` | `3,753.5` | `1,007.1` | **`2,746.4`** | `1,661.3` | **`2.1`** |
-| **Cycle 2** | `2.282` | `0.545` | `3,755.8` | `1,008.9` | **`2,746.9`** | `1,583.4` | **`2.1`** |
+| **Cycle 1** | `4.484` | `0.610` | `3,753.2` | `1,006.7` | **`2,746.5`** | `1,661.6` | **`2.1`** |
+| **Cycle 2** | `2.408` | `0.592` | `3,755.4` | `1,010.0` | **`2,745.4`** | `1,583.9` | **`2.1`** |
 
 *(Actual private-commit and working-set deltas depend on Windows memory management, CUDA driver behavior, and active VRAM/RAM pressure.)*
 
@@ -199,7 +200,7 @@ Measured **offline on local 1080p recorded gameplay streams** (no copyrighted vi
 | Stress Sample Metric (Test Host & Recording Only) | Observed Measurement |
 | :--- | :--- |
 | **End-to-End Frame Latency (`total_frame_e2e`)** | **`13.13 ms` P50** · **`75.18 ms` P95** · **`85.97 ms` P99** (`YOLOv8n`: `10.57 ms` P50; `TurnDetector`: `1.72 ms` P50; `StateParser`: `0.36 ms` P50; `onmyoji_spatial_addon`: `0.05 ms` P50) |
-| **Projected 4-FPS & Diff-Gate Polling CPU** | Active burst on sample: **`0.41% – 0.66%`** projected 4-FPS host CPU (`5.90% – 6.85%` burst all-core); isolated diff-gate normalized to `1.2s`: **`0.3906 ms/poll` (`0.0326%` single-core / `0.0020%` normalized)** |
+| **Projected 4-FPS & Diff-Gate Polling CPU** | Active burst on sample: **`0.41% – 0.66%`** projected 4-FPS host CPU (`5.90% – 6.85%` burst all-core); isolated diff-gate normalized to `1.2s`: **`0.4688 ms/poll` (`0.0391%` single-core / `0.0024%` normalized)** |
 | **9-Cycle RSS Memory & Drift** | Cycle 1 Peak RSS **`2,895.36 MB` -> `139.02 MB`** unloaded (**`2,756.34 MB`** reclaimed); all `9/9` unloads bounded in **`139.02 – 139.50 MB`** (**`+0.30 MB` drift** from Match 1 to Match 9) |
 | **Epoch Concurrency Guard & Hygiene** | **`9/9`** stale `expected_epoch` unloads rejected; **`9/9`** live unloads completed with `yolo_model is None` and `tactical_engine is None` |
 
@@ -221,18 +222,18 @@ The controls and test tiers below are **self-mapped to ISO/IEC 25010, 27001, and
 
 - **ISO/IEC 25010 (Software Product Quality Concepts)**:
   - *Functional Suitability*: Unidirectional **7-layer dependency graph** decoupling pure domain matchers, symbolic counter-trees, FSMs, and non-destructive spatial add-ons from Win32/Tkinter bindings, AST-verified `TacticalEngineProtocol` DI in `infra/model_lifecycle.py`, and structural `DeterministicActionPlan` vs. commentary-only `LLMAdviceResult` separation.
-  - *Performance Efficiency & Resource Utilization*: **`2.510 ms` P50** synthetic E2E latency (`0.3906 ms/poll` isolated diff gate = `0.0326%` single-core / `0.0020%` normalized), non-blocking concurrent `ensure_battle_ready()` entry, **`13.13 ms` P50** recorded GPU pipeline latency on RTX 3080 Laptop (`0.41%–0.66%` projected 4-FPS CPU), `BELOW_NORMAL_PRIORITY_CLASS`, `1–2` thread OpenMP/BLAS caps, and **`2,746.4–2,756.34 MB` RSS** (`+0.30 MB` 9-cycle drift on test host) match-end memory reclamation.
-  - *Reliability*: Strict opponent-confirmed draft interlocking, zero-overlap multi-monitor panel docking, `is_window_above` Z-order overlay self-healing, actionable `is_my_turn` baseline calibration with Turn-1 retention, closed-bezel `slot_1` verification + deadzone lock, `Manual -> Auto -> Manual` stall bypass with `pending_auto_restore` (`12s` cap) and interrupt warnings, single-target pre-click abort, `MAX_TURN_RETRIES = 5` circuit breaker, `50 ms` polling `F12`/`ESC` emergency brake + async `MainThread` HUD teardown, and `S1` safe fallback.
-  - *Maintainability & Portability*: `Ruff` + `Mypy` (`45` files, `0` errors), zero import-time side effects, `pytest.importorskip("win32gui")` + lazy UI guards for headless non-Win32 test collection, pinned `rapidocr-onnxruntime==1.4.4`, and cross-platform `--demo` sandbox.
-- **ISO/IEC 27001 & OWASP (Credential & Privilege Governance Practices)**: Documented in [SECURITY.md](SECURITY.md) — untracked `.env`, strict 12-key `.env` packaging allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), credential-free public `eval-sandbox` archive with hard-blocked physical clicks in Virtual Red Mode (`sandbox_virtual_mode=True`), **Zero-Log by default** frozen runtime (`ONMYOJI_ENABLE_FILE_LOG=1` opt-in), Cython **Source Code Hardening** (not cryptographic protection), conditional least-privilege Windows UAC, and `%APPDATA%` lightweight XOR cache obfuscation (not encryption).
-- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance Practices)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance) — `111/111` automated tests (**`82.91%` scoped core coverage across `4,447` statements**, with `ui/`, `app/`, Win32 wrappers, and `llm_engine.py` omitted in [pyproject.toml](pyproject.toml)) covering domain logic, synthetic CV occlusion/shift regression, Onmyoji 6-protagonist + anti-stall bypass + `pending_auto_restore`/pre-click/LLM-boundary checks, live-geometry/Win32 Z-order/interlocking/non-blocking-entry regressions (`tests/test_live_bug_regressions.py`), HR Virtual Red Mode & weightless CV fallback (`tests/test_eval_sandbox_virtual_red.py`), 10-match lifecycle leak regression, golden 16:9 E2E, Zero-Log by default verification, `.env` allowlist audits, cross-platform no-`win32gui` guards, and headless CI.
+  - *Performance Efficiency & Resource Utilization*: **`2.540 ms` P50** synthetic E2E latency (`0.4688 ms/poll` isolated diff gate = `0.0391%` single-core / `0.0024%` normalized), non-blocking concurrent `ensure_battle_ready()` entry, **`13.13 ms` P50** recorded GPU pipeline latency on RTX 3080 Laptop (`0.41%–0.66%` projected 4-FPS CPU), `BELOW_NORMAL_PRIORITY_CLASS`, `1–2` thread OpenMP/BLAS caps, and **`2,745.4–2,756.34 MB` RSS** (`+0.30 MB` 9-cycle drift on test host) match-end memory reclamation.
+  - *Reliability*: Strict opponent-confirmed draft interlocking, zero-overlap multi-monitor panel docking, `is_window_above` Z-order overlay self-healing, actionable `is_my_turn` baseline calibration with Turn-1 retention, closed-bezel `slot_1` verification + deadzone lock, `Manual -> Auto -> Manual` stall bypass with `TRIGGERING -> HIDDEN` transition, `pending_auto_restore` (`12s` cap) and interrupt warnings, single-target pre-click abort, epoch-guarded async LLM cancellation, `WindowFromPoint` browser occlusion detection, `MAX_TURN_RETRIES = 5` circuit breaker, `50 ms` polling `F12`/`ESC` emergency brake + async `MainThread` HUD teardown, and `S1` safe fallback.
+  - *Maintainability & Portability*: `Ruff` + `Mypy` (`45` files, `0` errors), zero import-time side effects, `pytest.importorskip("win32gui")` + `(ImportError, NotImplementedError, OSError)` platform guards for stub-free non-Win32 test collection, pinned `rapidocr-onnxruntime==1.4.4`, and cross-platform `--demo` sandbox.
+- **ISO/IEC 27001 & OWASP (Credential & Privilege Governance Practices)**: Documented in [SECURITY.md](SECURITY.md) — untracked `.env`, strict 12-key `.env` packaging allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), credential-free public `eval-sandbox` archive with hard-blocked physical clicks in Virtual Red Mode (`sandbox_virtual_mode=True`) and SHA-256 verification artifact, **Zero-Log by default** frozen runtime (`ONMYOJI_ENABLE_FILE_LOG=1` opt-in), Cython **Source Code Hardening** (not cryptographic protection), conditional least-privilege Windows UAC, and `%APPDATA%` lightweight XOR cache obfuscation (not encryption).
+- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance Practices)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance) — `114/114` automated tests (**`82.91%` scoped core coverage across `4,448` statements**, with `ui/`, `app/`, Win32 wrappers, and `llm_engine.py` omitted in [pyproject.toml](pyproject.toml)) covering domain logic, synthetic CV occlusion/shift regression, Onmyoji 6-protagonist + anti-stall bypass + `TRIGGERING -> HIDDEN` / `pending_auto_restore` / pre-click / LLM-boundary checks, live-geometry/Win32 Z-order/interlocking/non-blocking-entry regressions (`tests/test_live_bug_regressions.py`), HR Virtual Red Mode, weightless CV fallback, async LLM epoch race cancellation & browser occlusion guards (`tests/test_eval_sandbox_virtual_red.py`), 10-match lifecycle leak regression, golden 16:9 E2E, Zero-Log by default verification, `.env` allowlist audits, and stub-free Headless Linux CI (`83 passed / 10 skipped`).
 
 ---
 
 ## Technical Evaluation Quickstart & Build Guide
 
 ### 1. Option A (Portable Windows 64-bit Evaluation Sandbox — Live YouTube + Offline)
-1. Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) (`133.8 MB`) directly from [GitHub Releases (`v2.1.0`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.1.0).
+1. Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) (`133.8 MB` / SHA-256: `e301983464c54a007e2015d929a6e3ded9e703a8711e3efea8bf715e67fe8cc6`, [`.sha256` file](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip.sha256)) directly from [GitHub Releases (`v2.1.1`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.1.1).
 2. Extract the archive and double-click **`OnmyojiHelper.exe`**.
 3. Launches the **Main Draft & Mode Window**, **AI Tactical Advisor** (with **Pipeline Telemetry Strip**), and dual-source **Evaluation Sandbox** (`0` Python setup, `0` `.env`, Zero-Log by default, `0` UAC prompt, bundled CPU `RapidOCR` + `PIL.ImageGrab` + weightless CV fallback).
 
@@ -247,7 +248,7 @@ pip install -r requirements.txt
 python run_app.py --demo
 ```
 
-### 3. Run Full QA Gate (`111/111` Tests, Cross-Platform Collection, Mypy, Ruff & Benchmarks)
+### 3. Run Full QA Gate (`114/114` Tests, Cross-Platform Collection, Mypy, Ruff & Benchmarks)
 ```powershell
 pip install -r requirements-dev.txt
 pytest -v --cov=onmyoji_helper --cov-report=term-missing --cov-fail-under=70
@@ -255,7 +256,7 @@ mypy src
 ruff check src tests scripts run_app.py build_release.py
 python scripts/run_benchmarks.py
 ```
-- Headless CI enforces `>= 70%` **scoped core coverage** across the decoupled core decision, vision, domain, automation, and sync-parser modules (`82.91%` across `4,447` measured statements; `ui/`, `app/`, `infra/capture_engine.py`, `model_lifecycle.py`, `win32_*.py`, `auth_service.py`, `logger_setup.py`, `paths.py`, and `decision/llm_engine.py` are omitted in [pyproject.toml](pyproject.toml) because they require a desktop session, Win32 syscalls, or local GGUF GPU runtime). Win32-coupled tests guard native API imports with `sys.platform == "win32"` and `pytest.importorskip("win32gui")` so non-Windows test collection completes with `0` errors (`110 passed / 1 skipped` in `1024x768` Windows CI simulation and `80 passed / 10 skipped` in Headless Linux simulation).
+- Headless CI enforces `>= 70%` **scoped core coverage** across the decoupled core decision, vision, domain, automation, and sync-parser modules (`82.91%` across `4,448` measured statements; `ui/`, `app/`, `infra/capture_engine.py`, `model_lifecycle.py`, `win32_*.py`, `auth_service.py`, `logger_setup.py`, `paths.py`, and `decision/llm_engine.py` are omitted in [pyproject.toml](pyproject.toml) because they require a desktop session, Win32 syscalls, or local GGUF GPU runtime). Win32-coupled tests guard native API imports with `sys.platform == "win32"` and `pytest.importorskip("win32gui")` while runtime modules catch `(ImportError, NotImplementedError, OSError)` so non-Windows test collection completes with `0` stubs and `0` errors (`83 passed / 10 skipped`, `78.08%` coverage in stub-free Headless Linux simulation).
 
 ### 4. Multi-Profile Standalone Packaging (`build_release.bat` / `build_release.py`)
 `build_release.py` and `build_release.bat` provide a pure-ASCII, 4-profile standalone packager supporting **Cython 3.3 + MSVC** native `.pyd` **Source Code Hardening** (`37` layered package modules, deterring casual source inspection rather than providing cryptographic protection) alongside standard uncompiled Python freezing:
@@ -285,7 +286,7 @@ Every build passes automated post-build audits verifying clean root layout (`['O
 - **Small `YOLOv8n` Training Set (`16` Scenes / `20` Validation Boxes)**: `best.pt` (`99.5% mAP@50` on the `20`-box validation split) is trained on a compact personal dataset; novel ornate skins, extreme particle VFX, or knockouts exceeding the `3.5s` occlusion grace window can degrade tracking until formations settle.
 - **Best-Effort User-Space Safety (Not Hard Real-Time)**: The `F12`/`ESC` monitor polls via `stop_event.wait(0.05)` (`50 ms` cadence) and schedules HUD destruction asynchronously on the Tkinter `MainThread`. Total stop latency is subject to Windows OS thread scheduling and message-queue responsiveness; similarly, automated stall bypass polls visual OCR states and relies on a bounded `12.0s` `pending_auto_restore` cap before delegating manual verification back to the user.
 - **Host- and Driver-Dependent Memory Reclamation**: Reclaimed private commit (`~2.75 GB`) and working-set figures (`2.1 MB`) were measured on one `Windows 10` / `RTX 3080 Laptop GPU` host running `gemma-4-E2B-it-Q4_K_M.gguf` and vary across CUDA drivers, OS pagefile policies, and workloads.
-- **Scoped Coverage vs. Full-System Testing**: Reported `82.91%` (`111/111`) coverage measures the core decoupled packages (`4,447` statements across `13` test modules) while omitting GUI, OS input/window, and GGUF loader modules (`pyproject.toml`); `110 passed / 1 skipped` in `1024x768` Windows CI simulation and `80 passed / 10 skipped` in Headless Linux simulation (`sys.platform` + `pytest.importorskip("win32gui")`).
+- **Scoped Coverage vs. Full-System Testing**: Reported `82.91%` (`114/114`) coverage measures the core decoupled packages (`4,448` statements across `13` test modules) while omitting GUI, OS input/window, and GGUF loader modules (`pyproject.toml`); `83 passed / 10 skipped` (`78.08%` coverage) in stub-free Headless Linux simulation (`sys.platform` + `pytest.importorskip("win32gui")`).
 - **Hardening & Obfuscation Are Not Cryptography**: Cython `.pyd` compilation (`Source Code Hardening`) and `%APPDATA%` NumPy XOR cache obfuscation deter casual plaintext inspection, but are not cryptographic defenses against determined reverse engineering.
 
 ---
@@ -294,12 +295,12 @@ Every build passes automated post-build audits verifying clean root layout (`['O
 
 ```text
 onmyoji-tactical-helper/
-├── README.md                          # System overview, v2.1.0 60s HR YouTube evaluation guide & benchmarks
+├── README.md                          # System overview, v2.1.1 60s HR YouTube evaluation guide & benchmarks
 ├── SECURITY.md                        # ISO/IEC 27001 & OWASP credential isolation, Virtual Red & safety governance
 ├── .env.example                       # Optional private cloud sync & license config template
 ├── requirements.txt                   # Pure runtime dependencies
 ├── requirements-dev.txt               # QA, test coverage, typing & native packaging tools
-├── pyproject.toml                     # PEP 621 metadata (v2.1.0) + Ruff, Mypy & Coverage config
+├── pyproject.toml                     # PEP 621 metadata (v2.1.1) + Ruff, Mypy & Coverage config
 ├── docs/
 │   ├── ARCHITECTURE.md                # Full technical architecture & mathematical specifications
 │   ├── BENCHMARKS.json                # 5-run microbenchmarks, idle CPU, GGUF RAM telemetry & stress data
@@ -319,7 +320,7 @@ onmyoji-tactical-helper/
 │       ├── infra/                     # EnvLoader, Win32 APIs, BitBlt/DWM/Viewport Crop, Zero-Log, XOR Sync & RAM/VRAM Guard
 │       ├── ui/                        # MainWindow, AITacticalUI (+ Telemetry Strip), BattleOverlayUI, Presenter & Dual-Source Sandbox
 │       └── app/                       # Runtime bootstrap, ModeController & BattleCoordinator
-├── tests/                             # 13 test modules, 111 passing tests (82.91% scoped core coverage)
+├── tests/                             # 13 test modules, 114 passing tests (82.91% scoped core coverage)
 └── .github/workflows/ci.yml           # GitHub Actions CI (Ruff + Mypy + Pytest >=70% Core Coverage)
 ```
 
