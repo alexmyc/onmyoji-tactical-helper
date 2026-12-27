@@ -1,7 +1,6 @@
 """Win32 Window Handle Inspection, Extended Styles, and Focus Handback Utilities."""
 
 import ctypes
-import ctypes.wintypes as wintypes
 import logging
 import sys
 import tkinter as tk
@@ -32,21 +31,26 @@ if sys.platform == "win32":
     except ImportError as _win32_err:
         logger.debug(f"[Win32Window] pywin32 modules unavailable ({_win32_err}); falling back to ctypes/no-op.")
 
-    _user32 = ctypes.windll.user32
-    _IS_64BIT = ctypes.sizeof(ctypes.c_void_p) == 8
-    _LONG_PTR = ctypes.c_ssize_t if _IS_64BIT else ctypes.c_long
-    _get_window_long = getattr(_user32, "GetWindowLongPtrW", _user32.GetWindowLongW)
-    _set_window_long = getattr(_user32, "SetWindowLongPtrW", _user32.SetWindowLongW)
-    _get_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    _get_window_long.restype = _LONG_PTR
-    _set_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int, _LONG_PTR]
-    _set_window_long.restype = _LONG_PTR
-    _user32.GetParent.argtypes = [ctypes.c_void_p]
-    _user32.GetParent.restype = ctypes.c_void_p
-    _user32.IsIconic.argtypes = [ctypes.c_void_p]
-    _user32.IsIconic.restype = ctypes.c_int
-    _user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
-    _user32.AttachThreadInput.restype = ctypes.c_int
+    _windll = getattr(ctypes, "windll", None)
+    _user32 = getattr(_windll, "user32", None)
+    if _user32 is not None:
+        _IS_64BIT = ctypes.sizeof(ctypes.c_void_p) == 8
+        _LONG_PTR = ctypes.c_ssize_t if _IS_64BIT else ctypes.c_long
+        _get_window_long = getattr(_user32, "GetWindowLongPtrW", _user32.GetWindowLongW)
+        _set_window_long = getattr(_user32, "SetWindowLongPtrW", _user32.SetWindowLongW)
+        _get_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        _get_window_long.restype = _LONG_PTR
+        _set_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int, _LONG_PTR]
+        _set_window_long.restype = _LONG_PTR
+        _user32.GetParent.argtypes = [ctypes.c_void_p]
+        _user32.GetParent.restype = ctypes.c_void_p
+        _user32.IsIconic.argtypes = [ctypes.c_void_p]
+        _user32.IsIconic.restype = ctypes.c_int
+        _user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+        _user32.AttachThreadInput.restype = ctypes.c_int
+    else:
+        _get_window_long = None
+        _set_window_long = None
 else:
     _user32 = None
     _get_window_long = None
@@ -153,6 +157,8 @@ def enumerate_monitor_work_areas() -> list[Rect]:
     """Enumerates taskbar-free physical work areas `(left, top, right, bottom)` across all displays."""
     if sys.platform != "win32" or _user32 is None:
         return [(0, 0, 1920, 1080)]
+
+    import ctypes.wintypes as wintypes
 
     class _MONITORINFO(ctypes.Structure):
         _fields_ = [

@@ -6,15 +6,30 @@ cropping with exact offset tracking (`CropOffset`), and guaranteed GDI handle re
 
 import logging
 import time
+from typing import Any
 
 import cv2
 import numpy as np
-import pygetwindow as gw
-import win32con
-import win32gui
-import win32ui
 
 from onmyoji_helper.domain.models import CaptureFrame, CropOffset
+
+gw: Any = None
+win32con: Any = None
+win32gui: Any = None
+win32ui: Any = None
+
+try:
+    import pygetwindow as _gw
+    import win32con as _win32con
+    import win32gui as _win32gui
+    import win32ui as _win32ui
+
+    gw = _gw
+    win32con = _win32con
+    win32gui = _win32gui
+    win32ui = _win32ui
+except ImportError:
+    pass
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -127,8 +142,10 @@ class CaptureEngine:
         self.target_title: str = target_title
         self._last_err_log_time: float = 0.0
 
-    def find_windows(self) -> list[gw.Window]:
+    def find_windows(self) -> list[Any]:
         """Searches desktop windows matching the target game title while excluding browsers/editors."""
+        if gw is None:
+            return []
         all_windows = gw.getAllWindows()
         found: list[gw.Window] = []
         for win in all_windows:
@@ -162,6 +179,8 @@ class CaptureEngine:
         save_bitmap = None
 
         try:
+            if win32gui is None or win32ui is None or win32con is None:
+                return None
             if not hwnd or not win32gui.IsWindow(hwnd):
                 return None
 

@@ -9,7 +9,7 @@
 [![YOLOv8n](https://img.shields.io/badge/Vision-YOLOv8n%20%2B%202D%20Affine-00B4D8)](docs/model_artifacts/)
 [![Gemma-4 GGUF](https://img.shields.io/badge/Edge%20LLM-Gemma--4%20GGUF-FF6F00)](https://github.com/abetlen/llama-cpp-python)
 [![RapidOCR](https://img.shields.io/badge/OCR-RapidOCR-2ECC71)](https://github.com/RapidAI/RapidOCR)
-[![Tests & Coverage](https://img.shields.io/badge/Tests-103%20Passing%20(82.62%25%20Scoped%20Core%20Cov)-brightgreen)](pyproject.toml)
+[![Tests & Coverage](https://img.shields.io/badge/Tests-104%20Passing%20(82.62%25%20Scoped%20Core%20Cov)-brightgreen)](pyproject.toml)
 [![ISO Practices](https://img.shields.io/badge/Governance-Self--Mapped%20ISO%20Practices-0A66C2)](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance)
 
 ---
@@ -25,7 +25,7 @@
 | **Appearance-Agnostic 6th Unit & Bypass** | `0.72R` inner-circle + HSV 6th-unit portrait learning + cached 2-char skill-badge OCR (**`13/13`** synthetic/recorded protagonist matrix); `AutoModeButtonDetector` (**`18/18` observed on clean offline recorded 1080p frames**) supporting `Manual -> Auto -> Manual` recovery + `12s` `pending_auto_restore` cap |
 | **Offline 9-Match Stress Sample** | **`13.13 ms` recorded-frame E2E P50** (`0.41%–0.66%` projected 4-FPS host CPU, **`100.0%`** opp `5/5`-or-grace retention) observed across **9 consecutive offline recorded 1080p match cycles (`105` unique battle frames, `39.85s`, `RTX 3080 Laptop GPU`, `Windows 10`)** |
 | **Local LLM Memory Reclamation** | Explicit **`Llama.close()` + CUDA cache purge + Win32 working-set trim**: **`2,744.1–2,747.2 MB`** private commit freed per unload cycle (`scripts/run_benchmarks.py`) and **`2,756.34 MB`** Peak RSS reclaimed (`+0.30 MB` drift across `9/9` unloads on the test host) |
-| **Scoped Tests & Governance** | **`103/103` passing tests** (**`82.62%` scoped core coverage** across `4,293` statements; GUI, Win32 wrappers, and LLM engine omitted per [pyproject.toml](pyproject.toml)), Win32-guarded (`pytest.importorskip("win32gui")`) cross-platform collection, Zero-Log by default frozen `.exe` checks |
+| **Scoped Tests & Governance** | **`104/104` passing tests** (**`82.62%` scoped core coverage** across `4,293` statements; GUI, Win32 wrappers, and LLM engine omitted per [pyproject.toml](pyproject.toml)), Win32-guarded (`pytest.importorskip("win32gui")` / `sys.platform == "win32"`) cross-platform collection & headless CI support, Zero-Log by default frozen `.exe` checks |
 
 > **Quick Offline Evaluation (Windows Portable Sandbox or Cross-Platform Source):**
 > 1. **Windows 10/11 (Portable Evaluation Archive)**: Download [**`OnmyojiHelper_Evaluation_Sandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_Evaluation_Sandbox_Win64.zip) from [GitHub Releases (`v2.0.2`)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.0.2), unzip, and double-click **`OnmyojiHelper.exe`**—runs offline with no Python install, game client, GPU, `.env`, default disk log files (`Zero-Log by default`), or UAC elevation.
@@ -213,7 +213,7 @@ The controls and test tiers below are **self-mapped to ISO/IEC 25010, 27001, and
   - *Reliability*: Strict opponent-confirmed draft interlocking, zero-overlap multi-monitor panel docking, `is_window_above` Z-order overlay self-healing, actionable `is_my_turn` baseline calibration with Turn-1 retention, closed-bezel `slot_1` verification + deadzone lock, `Manual -> Auto -> Manual` stall bypass with `pending_auto_restore` (`12s` cap) and interrupt warnings, single-target pre-click abort, `MAX_TURN_RETRIES = 5` circuit breaker, `50 ms` polling `F12`/`ESC` emergency brake + async `MainThread` HUD teardown, and `S1` safe fallback.
   - *Maintainability & Portability*: `Ruff` + `Mypy` (`45` files, `0` errors), zero import-time side effects, `pytest.importorskip("win32gui")` + lazy UI guards for headless non-Win32 test collection, pinned `rapidocr-onnxruntime==1.4.4`, and cross-platform `--demo` sandbox.
 - **ISO/IEC 27001 & OWASP (Credential & Privilege Governance Practices)**: Documented in [SECURITY.md](SECURITY.md) — untracked `.env`, strict 12-key `.env` packaging allowlist (`PACKAGED_DOTENV_ALLOWED_KEYS`), credential-free public `eval-sandbox` archive, **Zero-Log by default** frozen runtime (`ONMYOJI_ENABLE_FILE_LOG=1` opt-in), Cython **Source Code Hardening** (not cryptographic protection), conditional least-privilege Windows UAC, and `%APPDATA%` lightweight XOR cache obfuscation (not encryption).
-- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance Practices)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance) — `103/103` automated tests (**`82.62%` scoped core coverage across `4,293` statements**, with `ui/`, `app/`, Win32 wrappers, and `llm_engine.py` omitted in [pyproject.toml](pyproject.toml)) covering domain logic, synthetic CV occlusion/shift regression, Onmyoji 6-protagonist + anti-stall bypass + `pending_auto_restore`/pre-click/LLM-boundary checks, live-geometry/Win32 Z-order/interlocking/non-blocking-entry regressions (`tests/test_live_bug_regressions.py`), 10-match lifecycle leak regression, golden 16:9 E2E, Zero-Log by default verification, `.env` allowlist audits, cross-platform no-`win32gui` guards, and headless CI.
+- **ISO/IEC/IEEE 29119 (Multi-Tier Test Governance Practices)**: Documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance) — `104/104` automated tests (**`82.62%` scoped core coverage across `4,293` statements**, with `ui/`, `app/`, Win32 wrappers, and `llm_engine.py` omitted in [pyproject.toml](pyproject.toml)) covering domain logic, synthetic CV occlusion/shift regression, Onmyoji 6-protagonist + anti-stall bypass + `pending_auto_restore`/pre-click/LLM-boundary checks, live-geometry/Win32 Z-order/interlocking/non-blocking-entry regressions (`tests/test_live_bug_regressions.py`), 10-match lifecycle leak regression, golden 16:9 E2E, Zero-Log by default verification, `.env` allowlist audits, cross-platform no-`win32gui` guards, and headless CI.
 
 ---
 
@@ -235,7 +235,7 @@ pip install -r requirements.txt
 python run_app.py --demo
 ```
 
-### 3. Run Full QA Gate (`103/103` Tests, Cross-Platform Collection, Mypy, Ruff & Benchmarks)
+### 3. Run Full QA Gate (`104/104` Tests, Cross-Platform Collection, Mypy, Ruff & Benchmarks)
 ```powershell
 pip install -r requirements-dev.txt
 pytest -v --cov=onmyoji_helper --cov-report=term-missing --cov-fail-under=70
@@ -273,7 +273,7 @@ Every build passes automated post-build audits verifying clean root layout (`['O
 - **Small `YOLOv8n` Training Set (`16` Scenes / `20` Validation Boxes)**: `best.pt` (`99.5% mAP@50` on the `20`-box validation split) is trained on a compact personal dataset; novel ornate skins, extreme particle VFX, or knockouts exceeding the `3.5s` occlusion grace window can degrade tracking until formations settle.
 - **Best-Effort User-Space Safety (Not Hard Real-Time)**: The `F12`/`ESC` monitor polls via `stop_event.wait(0.05)` (`50 ms` cadence) and schedules HUD destruction asynchronously on the Tkinter `MainThread`. Total stop latency is subject to Windows OS thread scheduling and message-queue responsiveness; similarly, automated stall bypass polls visual OCR states and relies on a bounded `12.0s` `pending_auto_restore` cap before delegating manual verification back to the user.
 - **Host- and Driver-Dependent Memory Reclamation**: Reclaimed private commit (`~2.75 GB`) and working-set figures (`2.1 MB`) were measured on one `Windows 10` / `RTX 3080 Laptop GPU` host running `gemma-4-E2B-it-Q4_K_M.gguf` and vary across CUDA drivers, OS pagefile policies, and workloads.
-- **Scoped Coverage vs. Full-System Testing**: Reported `82.62%` (`103/103`) coverage measures the core decoupled packages (`4,293` statements) while omitting GUI, OS input/window, and GGUF loader modules (`pyproject.toml`); non-Win32 CI runs skip Win32-specific test scopes via `sys.platform` and `pytest.importorskip("win32gui")`.
+- **Scoped Coverage vs. Full-System Testing**: Reported `82.62%` (`104/104`) coverage measures the core decoupled packages (`4,293` statements) while omitting GUI, OS input/window, and GGUF loader modules (`pyproject.toml`); non-Win32 CI runs skip Win32-specific test scopes via `sys.platform` and `pytest.importorskip("win32gui")`.
 - **Hardening & Obfuscation Are Not Cryptography**: Cython `.pyd` compilation (`Source Code Hardening`) and `%APPDATA%` NumPy XOR cache obfuscation deter casual plaintext inspection, but are not cryptographic defenses against determined reverse engineering.
 
 ---
@@ -307,7 +307,7 @@ onmyoji-tactical-helper/
 │       ├── infra/                     # EnvLoader, Win32 APIs, BitBlt, Zero-Log, XOR Sync & RAM/VRAM Guard
 │       ├── ui/                        # MainWindow, AITacticalUI, BattleOverlayUI (Red Only), Presenter & Sandbox
 │       └── app/                       # Runtime bootstrap, ModeController & BattleCoordinator
-├── tests/                             # 12 test modules, 103 passing tests (82.62% scoped core coverage)
+├── tests/                             # 12 test modules, 104 passing tests (82.62% scoped core coverage)
 └── .github/workflows/ci.yml           # GitHub Actions CI (Ruff + Mypy + Pytest >=70% Core Coverage)
 ```
 

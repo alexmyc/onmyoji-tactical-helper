@@ -11,8 +11,6 @@ import tkinter as tk
 from typing import Any
 
 import numpy as np
-import win32con
-import win32gui
 
 from onmyoji_helper.automation.coordinate_mapper import project_cropped_to_physical_client
 from onmyoji_helper.domain.models import CropOffset
@@ -27,6 +25,17 @@ from onmyoji_helper.infra.win32_window import (
     is_window_above,
     matches_game_foreground,
 )
+
+win32con: Any = None
+win32gui: Any = None
+try:
+    import win32con as _win32con
+    import win32gui as _win32gui
+
+    win32con = _win32con
+    win32gui = _win32gui
+except ImportError:
+    pass
 
 logger = logging.getLogger("OnmyojiHelper")
 
@@ -83,7 +92,7 @@ class BattleOverlayUI:
         Returns True when the overlay is visible and aligned over `hwnd`, or False when hidden.
         """
         try:
-            if not hwnd or not win32gui.IsWindow(hwnd):
+            if not hwnd or win32gui is None or win32con is None or not win32gui.IsWindow(hwnd):
                 return False
 
             game_root = get_root_hwnd(hwnd)

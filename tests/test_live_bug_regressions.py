@@ -32,6 +32,7 @@ from onmyoji_helper.infra.capture_engine import crop_black_borders
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
 from onmyoji_helper.infra.win32_window import (
     Rect,
+    enumerate_monitor_work_areas,
     get_root_hwnd,
     get_tk_win32_hwnd,
     get_window_outer_rect,
@@ -201,11 +202,19 @@ def test_bug2_zero_overlap_geometry_15_plus_scenarios(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Live Win32 docking test requires Windows")
-def test_bug2_live_win32_ai_tactical_ui_zero_overlap() -> None:
+def test_bug2_live_win32_ai_tactical_ui_zero_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("win32gui")
     import tkinter as tk
 
+    import onmyoji_helper.ui.tactical_panel as tp_mod
     from onmyoji_helper.ui.tactical_panel import AITacticalUI
+
+    works = enumerate_monitor_work_areas()
+    work = works[0]
+    work_w = work[2] - work[0]
+    work_h = work[3] - work[1]
+    if work_w < 620 or work_h < 340:
+        pytest.skip(f"Primary work area {work} too small for live exterior panel docking")
 
     try:
         root = tk.Tk()
@@ -216,8 +225,12 @@ def test_bug2_live_win32_ai_tactical_ui_zero_overlap() -> None:
     fake_game = tk.Toplevel(root)
     ai_ui: AITacticalUI | None = None
     try:
+        game_w = min(640, max(300, work_w - 360))
+        game_h = min(460, max(240, work_h - 140))
+        gx = work[0] + 20
+        gy = work[1] + 20
         fake_game.title("OnmyojiFakeGame")
-        fake_game.geometry("1120x640+160+140")
+        fake_game.geometry(f"{game_w}x{game_h}+{gx}+{gy}")
         fake_game.update()
         game_hwnd = get_tk_win32_hwnd(fake_game)
         assert game_hwnd != 0
@@ -232,6 +245,12 @@ def test_bug2_live_win32_ai_tactical_ui_zero_overlap() -> None:
         game_rect = get_window_outer_rect(game_hwnd, use_root=True)
         assert ai_rect is not None and game_rect is not None
         assert rect_intersection_area(ai_rect, game_rect) == 0
+
+        # Also verify Red Mode auto-hides (`dock_outside_game -> False`) when game fills single monitor
+        monkeypatch.setattr(tp_mod, "enumerate_monitor_work_areas", lambda: [game_rect])
+        ai_ui._last_docked_game_rect = None
+        assert ai_ui.dock_outside_game(game_hwnd=game_hwnd, hide_if_no_space=True) is False
+        assert ai_ui.window.state() == "withdrawn"
     finally:
         if ai_ui is not None:
             ai_ui.destroy()
@@ -252,6 +271,13 @@ def test_bug3_live_win32_overlay_sync_zorder_and_offturn_guard() -> None:
 
     from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 
+    works = enumerate_monitor_work_areas()
+    work = works[0]
+    work_w = work[2] - work[0]
+    work_h = work[3] - work[1]
+    if work_w < 320 or work_h < 240:
+        pytest.skip(f"Primary work area {work} too small for live overlay test")
+
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -261,8 +287,12 @@ def test_bug3_live_win32_overlay_sync_zorder_and_offturn_guard() -> None:
     fake_game = tk.Toplevel(root)
     overlay: BattleOverlayUI | None = None
     try:
+        game_w = min(640, work_w - 60)
+        game_h = min(420, work_h - 80)
+        gx = work[0] + 20
+        gy = work[1] + 20
         fake_game.title("OnmyojiFakeGameOverlay")
-        fake_game.geometry("960x540+120+90")
+        fake_game.geometry(f"{game_w}x{game_h}+{gx}+{gy}")
         fake_game.update()
         game_hwnd = get_tk_win32_hwnd(fake_game)
         game_root = get_root_hwnd(game_hwnd)
@@ -394,13 +424,8 @@ def test_bug4a_turn_detector_rejects_small_radius_bg_and_locks_s1_deadzone(
     assert abs(detector._stable_slot1_circle[0] - 813.5) < 1e-6
 
 
-def test_bug4b_nonblocking_battle_entry_and_prewarm_for_yellow_and_red(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from onmyoji_helper.app.battle_coordinator import AITacticalManager
-    from onmyoji_helper.app.mode_controller import ModeController
-
-    # 1. Slow 5.0s GGUF engine_factory must NOT block ensure_battle_ready (< 1.0s)
+def test_bug4b_nonblocking_ensure_battle_ready_cross_platform() -> None:
+    # Slow GGUF engine_factory must NOT block ensure_battle_ready (< 0.25s) on any OS
     slow_done = threading.Event()
 
     class _SlowEngine:
@@ -424,7 +449,16 @@ def test_bug4b_nonblocking_battle_entry_and_prewarm_for_yellow_and_red(
     assert slow_done.wait(timeout=2.0)
     lm.unload_all(expected_epoch=lm.get_epoch())
 
-    # 2. Option A: idle lobby enable_mode(has_locked_draft=False) stays at 0 warmup,
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Coordinator prewarm/baseline test requires Win32")
+def test_bug4b_prewarm_for_yellow_and_red_and_turn1_baseline_retention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("win32gui")
+    from onmyoji_helper.app.battle_coordinator import AITacticalManager
+    from onmyoji_helper.app.mode_controller import ModeController
+
+    # 1. Option A: idle lobby enable_mode(has_locked_draft=False) stays at 0 warmup,
     #    while draft-start prewarm_if_armed() warms up for BOTH Yellow and Red!
     _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
     repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
