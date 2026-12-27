@@ -6,7 +6,8 @@
     "opencv_version": "5.0.0",
     "numpy_version": "2.5.3",
     "methodology": "warmup + median across 5 independent runs per stage",
-    "command": "python scripts/run_benchmarks.py"
+    "command": "python scripts/run_benchmarks.py",
+    "scope_note": "Host- and sample-scoped measurements on Windows 10 x64 (16 logical cores). idle_polling_cpu isolates the 120x80 image-diff gate normalized to 1.2s cadence (excluding BitBlt capture and Tkinter redraws). LLM private-commit deltas depend on Windows memory manager and CUDA driver state."
   },
   "benchmarks": {
     "xmind_counter_tree_scoring": {
@@ -114,7 +115,8 @@
     ]
   },
   "real_youtube_stress_validation": {
-    "methodology": "Dry-run Yellow Mode observation on real 1080p YouTube PvP frame streams (0 desktop clicks)",
+    "methodology": "Dry-run Yellow Mode observation on offline recorded 1080p PvP frame streams (0 desktop clicks)",
+    "scope_note": "Hardware- and sample-specific measurements recorded offline on one Windows 10 RTX 3080 Laptop test system; not a cross-hardware or universal generalization claim.",
     "hardware": {
       "device_name": "NVIDIA GeForce RTX 3080 Laptop GPU",
       "cuda_available": true,
