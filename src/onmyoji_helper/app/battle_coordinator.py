@@ -59,9 +59,10 @@ class AITacticalManager:
     POLL_ENTRY_SETTLE: float = 0.20
     POST_DECISION_BUFFER_RANGE: tuple[float, float] = (1.0, 1.5)
     MAX_TURN_RETRIES: int = 5
-    DRAFT_FADE_GRACE_SEC: float = 2.5
-    PROVISIONAL_OPENING_DELAY_SEC: float = 3.5
-    STEALTH_FALLBACK_DELAY_SEC: float = 5.5
+    DRAFT_FADE_GRACE_SEC: float = 0.8
+    PROVISIONAL_OPENING_DELAY_SEC: float = 1.2
+    STEALTH_FALLBACK_DELAY_SEC: float = 2.8
+    PARTIAL_CAMP_RESET_COOLDOWN_SEC: float = 2.5
     MY_TURN_MEAN_DRIFT_RATIO: float = 0.025
     MY_TURN_MAX_DRIFT_RATIO: float = 0.045
     BYPASS_TRIGGER_ATTEMPTS: int = 3
@@ -108,6 +109,7 @@ class AITacticalManager:
         self.battle_has_started: bool = False
         self.show_overlay: bool = False
         self.auto_battle_enabled: bool = False
+        self._armed_mode: str = OperatingMode.GREEN.value
 
         self.no_box_start_time: float = 0.0
         self.session_start_time: float = 0.0
@@ -116,6 +118,8 @@ class AITacticalManager:
         self._frame_seq: int = 0
         self._opp_drift_streak: int = 0
         self._my_drift_streak: int = 0
+        self._last_opp_partial_reset_ts: float = 0.0
+        self._last_my_partial_reset_ts: float = 0.0
         self._last_my_turn_flag: bool = False
 
         self.is_ai_reasoning: bool = False
@@ -212,6 +216,7 @@ class AITacticalManager:
         with self.session_lock, self._state_lock:
             self.user_closed = False
             self.stop_requested = False
+            self._armed_mode = target
             self.show_overlay = target == OperatingMode.RED.value
             self.auto_battle_enabled = target == OperatingMode.RED.value
             self.latest_auto_action_text = ""
@@ -221,8 +226,9 @@ class AITacticalManager:
         if not self.show_overlay:
             self.presenter.destroy_overlay(self.root_window)
 
-        if target in (OperatingMode.YELLOW.value, OperatingMode.RED.value) and (
-            has_locked_draft or active_combat
+        if (has_locked_draft or active_combat) and target in (
+            OperatingMode.YELLOW.value,
+            OperatingMode.RED.value,
         ):
             self.models.warmup_in_background()
 
@@ -338,6 +344,7 @@ class AITacticalManager:
             self.stop_requested = True
             self.is_active_session = False
             self.battle_has_started = False
+            self._armed_mode = OperatingMode.GREEN.value
             self._reset_entry_gate_state()
             self.latest_onmyoji_spatial = None
             self._cached_onmyoji_profile = None
@@ -369,12 +376,31 @@ class AITacticalManager:
         else:
             self.close_ui()
 
+    def prewarm_if_armed(self) -> None:
+        """Starts background model warmup once Ban/Pick begins whenever Yellow or Red mode is armed."""
+        cur_mode = (
+            self.mode_controller.current_mode
+            if self.mode_controller is not None and hasattr(self.mode_controller, "current_mode")
+            else self._armed_mode
+        )
+        if cur_mode in (OperatingMode.YELLOW.value, OperatingMode.RED.value) and not self.user_closed:
+            self.models.warmup_in_background()
+
+    def _on_fullscreen_panel_hidden(self) -> None:
+        """Reports cleanly when Red Mode hides `AITacticalUI` on single-monitor fullscreen."""
+        msg = "ℹ️ [紅色全自動] 全螢幕無側邊空間，已自動隱藏 AI 面板避免遮擋點擊"
+        logger.info(msg)
+        if self.mode_controller and hasattr(self.mode_controller, "update_status_text"):
+            self.mode_controller.update_status_text(msg)
+
     def _reset_entry_gate_state(self) -> None:
         """Clears turn-calibration, provisional baseline, and partial-drift streak flags across resets."""
         self.has_calibrated_on_my_turn = False
         self.is_provisional_baseline = False
         self._opp_drift_streak = 0
         self._my_drift_streak = 0
+        self._last_opp_partial_reset_ts = 0.0
+        self._last_my_partial_reset_ts = 0.0
         self._last_my_turn_flag = False
 
     def _reset_bypass_state(self, reset_consecutive: bool = True) -> None:
@@ -568,17 +594,26 @@ class AITacticalManager:
 
         reset_opp = False
         reset_my = False
-        if self._opp_drift_streak >= req_streak:
+        now_ts = time.time()
+        if (
+            self._opp_drift_streak >= req_streak
+            and (now_ts - self._last_opp_partial_reset_ts) >= self.PARTIAL_CAMP_RESET_COOLDOWN_SEC
+        ):
             with self.models.yolo_lock:
                 self.parser.reset_opp_camp()
             self._opp_drift_streak = 0
+            self._last_opp_partial_reset_ts = now_ts
             reset_opp = True
             logger.info("🔄 [BattleLoop] 偵測到敵方減員追蹤殘留偏移/漏框，已自動執行敵方單側重定位。")
 
-        if self._my_drift_streak >= req_streak:
+        if (
+            self._my_drift_streak >= req_streak
+            and (now_ts - self._last_my_partial_reset_ts) >= self.PARTIAL_CAMP_RESET_COOLDOWN_SEC
+        ):
             with self.models.yolo_lock:
                 self.parser.reset_my_camp()
             self._my_drift_streak = 0
+            self._last_my_partial_reset_ts = now_ts
             reset_my = True
             logger.info("🔄 [BattleLoop] 偵測到我方減員追蹤殘留偏移/漏框，已自動執行我方單側重定位。")
 
@@ -820,13 +855,24 @@ class AITacticalManager:
             return "ready"
 
         if is_my_turn and not self.has_calibrated_on_my_turn:
-            # Mandatory hard recalibration on the FIRST ally skill-bar turn after enemy-first provisional entry
-            with self.models.yolo_lock:
-                self.parser.reset_baseline()
+            # Recalibrate each camp on the FIRST ally skill-bar turn while preserving already-locked
+            # 5-unit baselines if camera zoom temporarily hides `< 5` units on Turn 1.
+            if not self.parser.is_opp_baseline_set or len(raw_opp_pts) == 5:
+                with self.models.yolo_lock:
+                    self.parser.reset_opp_camp()
+            else:
+                self._recalibrate_opp_if_drifted_on_my_turn(raw_opp_pts, screen_w)
+
+            if not self.parser.is_my_baseline_set or len(raw_my_pts) == 5:
+                with self.models.yolo_lock:
+                    self.parser.reset_my_camp()
+            else:
+                self._recalibrate_my_if_drifted_on_my_turn(raw_my_pts, screen_w, screen_h)
+
             self.has_calibrated_on_my_turn = True
             self.is_provisional_baseline = False
             logger.info(
-                "🎯 [BattleLoop] 首個我方回合技能欄已出現，已強制執行 reset_baseline() 重新鎖定標準敵我基準！"
+                "🎯 [BattleLoop] 首個我方回合技能欄已出現，已完成標準敵我基準校準！"
             )
         elif is_my_turn and self.has_calibrated_on_my_turn:
             self._recalibrate_opp_if_drifted_on_my_turn(raw_opp_pts, screen_w)
@@ -904,8 +950,14 @@ class AITacticalManager:
                     if self._bypass_state == "IDLE":
                         self.latest_auto_action_text = ""
 
-        # Immediately re-verify 3-vs-4 skill layout when consecutive ally turns switch acting unit
-        if turn_key_changed and is_my_turn and prev_was_my_turn and prev_active_slot is not None:
+        # Re-verify 3-vs-4 skill layout ONLY when two distinct non-None ally units switch turns
+        if (
+            turn_key_changed
+            and is_my_turn
+            and prev_was_my_turn
+            and prev_active_slot is not None
+            and active_slot is not None
+        ):
             self.turn_detector.invalidate_skill_mode()
             skill_states = self.turn_detector.detect_available_skills(screen_color, frame_seq=seq)
 
@@ -1349,15 +1401,15 @@ class AITacticalManager:
 
         try:
             self.model_ready_event.clear()
-            if not self.models.ensure_loaded(should_abort_fn=lambda: self.stop_requested or self.user_closed):
+            if not self.models.ensure_battle_ready(
+                should_abort_fn=lambda: self.stop_requested or self.user_closed
+            ):
                 self.is_active_session = False
                 return
 
             if self.context_builder is None:
                 self.context_builder = BattleContextBuilder(repo=self.repository)
 
-            # Reset opening timers after cold model load so load time never eats fade/provisional delays
-            self.session_start_time = time.time()
             self.model_ready_event.set()
             windows_ensured = False
             logged_battle_entry = False
@@ -1479,8 +1531,19 @@ class AITacticalManager:
                         show_overlay=self.show_overlay,
                         on_closed_by_user=self.on_ui_closed_by_user,
                         is_cancelled_fn=self._is_cancelled,
+                        game_hwnd=hwnd,
+                        is_red_mode=self.auto_battle_enabled,
+                        on_panel_hidden=self._on_fullscreen_panel_hidden,
                     )
                     windows_ensured = True
+                else:
+                    self.presenter.sync_tactical_panel(
+                        root_window=root_window,
+                        game_hwnd=hwnd,
+                        is_red_mode=self.auto_battle_enabled,
+                        is_cancelled_fn=self._is_cancelled,
+                        on_panel_hidden=self._on_fullscreen_panel_hidden,
+                    )
 
                 if not logged_battle_entry:
                     logged_battle_entry = True

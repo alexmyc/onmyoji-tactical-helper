@@ -24,6 +24,7 @@ from onmyoji_helper.infra.win32_window import (
     get_root_hwnd,
     get_tk_win32_hwnd,
     get_window_pid,
+    is_window_above,
     matches_game_foreground,
 )
 
@@ -76,11 +77,14 @@ class BattleOverlayUI:
         except Exception as exc:
             logger.warning(f"⚠️ [BattleOverlayUI] Failed to configure click-through style: {exc}")
 
-    def sync_position(self, hwnd: int) -> None:
-        """Synchronizes overlay physical position/size and hides cleanly when minimized/backgrounded."""
+    def sync_position(self, hwnd: int) -> bool:
+        """Synchronizes overlay physical position/size, Z-order, and click-through flags.
+
+        Returns True when the overlay is visible and aligned over `hwnd`, or False when hidden.
+        """
         try:
             if not hwnd or not win32gui.IsWindow(hwnd):
-                return
+                return False
 
             game_root = get_root_hwnd(hwnd)
             is_minimized = bool(
@@ -98,25 +102,45 @@ class BattleOverlayUI:
             )
             if is_minimized or is_bg_other_app:
                 self.canvas.delete("all")
+                self._last_rect = None
                 if self.window.state() == "normal":
                     self.window.withdraw()
-                return
+                return False
 
             left, top, right, bottom = win32gui.GetClientRect(hwnd)
             w, h = right - left, bottom - top
             if w <= 50 or h <= 50:
-                return
+                return False
 
             pt_x, pt_y = win32gui.ClientToScreen(hwnd, (0, 0))
             curr_rect = (pt_x, pt_y, w, h)
+            was_withdrawn = self.window.state() != "normal"
 
-            if self.window.state() != "normal":
+            if was_withdrawn:
                 self.window.deiconify()
 
-            if curr_rect == self._last_rect and self.canvas.winfo_width() > 1 and self.canvas.winfo_height() > 1:
-                return
-
             overlay_hwnd = self._get_win32_hwnd()
+            if (
+                not was_withdrawn
+                and curr_rect == self._last_rect
+                and self.canvas.winfo_width() > 1
+                and self.canvas.winfo_height() > 1
+            ):
+                if not is_window_above(overlay_hwnd, game_root or hwnd):
+                    self.enable_click_through()
+                    win32gui.SetWindowPos(
+                        overlay_hwnd,
+                        win32con.HWND_TOPMOST,
+                        pt_x,
+                        pt_y,
+                        w,
+                        h,
+                        win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW,
+                    )
+                return True
+
+            self.enable_click_through()
+            self.canvas.configure(width=w, height=h)
             win32gui.SetWindowPos(
                 overlay_hwnd,
                 win32con.HWND_TOPMOST,
@@ -129,8 +153,10 @@ class BattleOverlayUI:
             self._last_rect = curr_rect
             self._last_size = (w, h)
             self.window.update_idletasks()
+            return True
         except Exception as exc:
             logger.debug(f"⚠️ [BattleOverlayUI] sync_position error: {exc}")
+            return False
 
     def _get_canvas_size(self) -> tuple[int, int]:
         # Prefer the authoritative physical client dimensions set via SetWindowPos(w, h)
@@ -266,6 +292,10 @@ class BattleOverlayUI:
             anchor="w",
             font=("Microsoft JhengHei", 10, "bold"),
         )
+
+        # Do not render off-turn placeholder skill boxes (prevents S1 slot teleportation between turns)
+        if not is_my_turn:
+            return
 
         if skill_mapping is not None:
             mapping = skill_mapping

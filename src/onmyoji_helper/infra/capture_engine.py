@@ -67,8 +67,8 @@ def crop_black_borders(
     scale_x = x1 / float(width) if width > 0 else 1.0
     scale_y = y1 / float(height) if height > 0 else 1.0
     is_dwm_dpi = (
-        x0 <= 2
-        and y0 <= 2
+        x0 < 12
+        and y0 < 12
         and right_black >= 16
         and bottom_black >= 16
         and abs(scale_x - scale_y) <= 0.045

@@ -215,6 +215,9 @@ def _draft_ocr_worker(
                 tactical_mgr.reset_for_next_match()
                 last_synced_draft = ((), ())
 
+            if fsm.is_active_phase or snapshot.opp_ban:
+                tactical_mgr.prewarm_if_armed()
+
             if skip_ui_refresh:
                 time.sleep(poll_interval)
                 continue

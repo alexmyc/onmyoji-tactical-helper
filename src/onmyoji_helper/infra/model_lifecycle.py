@@ -52,6 +52,7 @@ class ModelLifecycleManager:
         self.llm_lock: threading.Lock = threading.Lock()
         self._state_lock: threading.Lock = threading.Lock()
         self._warmup_started: bool = False
+        self._llm_loading: bool = False
         self._lifecycle_epoch: int = 0
 
     def get_epoch(self) -> int:
@@ -66,20 +67,22 @@ class ModelLifecycleManager:
             return bool(engine is not None and engine.llm is not None)
 
     def warmup_in_background(self) -> None:
-        """Asynchronously pre-loads YOLOv8 (with 1x dummy kernel warmup) & TacticalEngine."""
+        """Asynchronously pre-loads YOLOv8 (with 1x dummy 640px kernel warmup) and Gemma-4 in parallel."""
         with self._state_lock:
             if self._warmup_started:
                 return
             self._warmup_started = True
 
+        self.ensure_llm_loaded_async()
+
         def _warmup_worker() -> None:
             try:
-                ok = self.ensure_loaded()
+                ok = self.ensure_yolo_loaded()
                 if ok:
                     dummy = np.zeros((64, 64, 3), dtype=np.uint8)
                     self.predict_yolo(dummy)
-                    logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 + TacticalEngine 已就緒)。")
-                elif not ok:
+                    logger.info("⚡ [ModelLifecycle] 背景預熱完成 (YOLOv8 已就緒，Gemma-4 並行載入中)。")
+                else:
                     with self._state_lock:
                         self._warmup_started = False
             except Exception as exc:
@@ -93,12 +96,8 @@ class ModelLifecycleManager:
             daemon=True,
         ).start()
 
-    def ensure_loaded(self, should_abort_fn: Any | None = None) -> bool:
-        """Lazily initializes YOLOv8 and TacticalEngine unless aborted.
-
-        Returns:
-            True if YOLOv8 model is ready for battle tracking, False if missing or aborted.
-        """
+    def ensure_yolo_loaded(self, should_abort_fn: Any | None = None) -> bool:
+        """Loads YOLOv8 (`imgsz=640`) under `yolo_lock` without waiting on slow GGUF LLM init."""
         if callable(should_abort_fn) and should_abort_fn():
             return False
 
@@ -117,9 +116,10 @@ class ModelLifecycleManager:
                     import torch
 
                     torch.set_num_threads(min(2, os.cpu_count() or 2))
-                    self.yolo_imgsz = 640 if torch.cuda.is_available() else 480
                 except Exception:
-                    self.yolo_imgsz = 480
+                    pass
+                # Always keep imgsz=640 (480 degrades small unit detections even on CPU)
+                self.yolo_imgsz = 640
                 from ultralytics import YOLO
 
                 loaded_yolo = YOLO(model_path)
@@ -133,6 +133,62 @@ class ModelLifecycleManager:
                     self.purge_cuda_cache()
                     return False
                 self.yolo_model = loaded_yolo
+        return True
+
+    def ensure_llm_loaded_async(self, should_abort_fn: Any | None = None) -> None:
+        """Loads local Gemma-4 GGUF on a deduplicated background daemon thread without blocking YOLO/HUD."""
+        if self._engine_factory is None:
+            return
+        if callable(should_abort_fn) and should_abort_fn():
+            return
+        with self._state_lock:
+            if self.tactical_engine is not None or self._llm_loading:
+                return
+            self._llm_loading = True
+
+        def _load_llm_worker() -> None:
+            try:
+                if callable(should_abort_fn) and should_abort_fn():
+                    return
+                with self.llm_lock:
+                    if self.tactical_engine is None and self._engine_factory is not None:
+                        if callable(should_abort_fn) and should_abort_fn():
+                            return
+                        loaded_engine = self._engine_factory()
+                        if callable(should_abort_fn) and should_abort_fn():
+                            try:
+                                loaded_engine.release()
+                            except Exception:
+                                pass
+                            self.purge_cuda_cache()
+                            return
+                        self.tactical_engine = loaded_engine
+            except Exception as exc:
+                logger.debug(f"[ModelLifecycle] Async LLM load note: {exc}")
+            finally:
+                with self._state_lock:
+                    self._llm_loading = False
+
+        threading.Thread(
+            target=_load_llm_worker,
+            name="LLMAsyncLoader",
+            daemon=True,
+        ).start()
+
+    def ensure_battle_ready(self, should_abort_fn: Any | None = None) -> bool:
+        """Readies YOLO immediately and kicks off non-blocking async GGUF load for instant battle entry."""
+        if "ensure_loaded" in self.__dict__:
+            return bool(self.ensure_loaded(should_abort_fn=should_abort_fn))
+        ok = self.ensure_yolo_loaded(should_abort_fn=should_abort_fn)
+        if not ok:
+            return False
+        self.ensure_llm_loaded_async(should_abort_fn=should_abort_fn)
+        return True
+
+    def ensure_loaded(self, should_abort_fn: Any | None = None) -> bool:
+        """Lazily initializes YOLOv8 and TacticalEngine synchronously unless aborted."""
+        if not self.ensure_yolo_loaded(should_abort_fn=should_abort_fn):
+            return False
 
         with self.llm_lock:
             if self.tactical_engine is None and self._engine_factory is not None:

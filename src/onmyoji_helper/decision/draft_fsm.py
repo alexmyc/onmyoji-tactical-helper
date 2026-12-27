@@ -69,8 +69,8 @@ class DraftStateMachine:
         self._base_ban_key: str = ""
         self.opp_draft: list[str] = []
         self.my_draft: list[str] = []
-        self._opp_pick_meta: list[tuple[float, str]] = []
-        self._my_pick_meta: list[tuple[float, str]] = []
+        self._opp_pick_meta: list[tuple[float, str, float | None]] = []
+        self._my_pick_meta: list[tuple[float, str, float | None]] = []
         self.has_triggered_five_picks: bool = False
         self.five_picks_locked_time: float = 0.0
         self.in_ban_waiting: bool = False
@@ -248,12 +248,13 @@ class DraftStateMachine:
         self,
         hit: DraftMatchHit,
         draft: list[str],
-        pick_meta: list[tuple[float, str]],
+        pick_meta: list[tuple[float, str, float | None]],
         matcher: ShikigamiDraftMatcher,
         my_ban: str,
         now_ts: float,
         max_len: int,
         spatial_following_shorts: set[str] | None = None,
+        hit_cx: float | None = None,
     ) -> str:
         """Upgrades a recently clipped pick in-place or inserts/appends a new unique pick.
 
@@ -274,25 +275,32 @@ class DraftStateMachine:
         ):
             return ""
 
-        # Check recent picks for rarity-prefix ('閻' -> 'SP閻') or clipped-prefix ('酒吞童子' -> '鬼王酒吞童子') upgrade
+        # Check recent picks (or same horizontal card column) for rarity-prefix ('閻' -> 'SP閻')
+        # or clipped-prefix ('酒吞童子' -> '鬼王酒吞童子') upgrade/deduplication.
         new_key = clean_ocr_text(hit.matched_key)
         for idx, existing_short in enumerate(draft):
-            locked_ts, old_key = pick_meta[idx] if idx < len(pick_meta) else (0.0, "")
+            meta_item = pick_meta[idx] if idx < len(pick_meta) else (0.0, "", None)
+            locked_ts = meta_item[0]
+            old_key = meta_item[1]
+            old_cx = meta_item[2] if len(meta_item) >= 3 else None
             age = now_ts - locked_ts
-            if age > self.PICK_UPGRADE_WINDOW_SEC:
+            same_col = bool(
+                old_cx is not None and hit_cx is not None and abs(hit_cx - old_cx) <= 28.0
+            )
+            if age > self.PICK_UPGRADE_WINDOW_SEC and not same_col:
                 continue
 
             if matcher.is_same_rarity_variant(existing_short, short_name):
                 if len(short_name) > len(existing_short):
                     draft[idx] = short_name
-                    pick_meta[idx] = (now_ts, new_key)
+                    pick_meta[idx] = (now_ts, new_key, hit_cx if hit_cx is not None else old_cx)
                     return "upgraded"
                 return ""
 
             if old_key and new_key:
                 if len(new_key) > len(old_key) and old_key in new_key:
                     draft[idx] = short_name
-                    pick_meta[idx] = (now_ts, new_key)
+                    pick_meta[idx] = (now_ts, new_key, hit_cx if hit_cx is not None else old_cx)
                     return "upgraded"
                 if len(old_key) > len(new_key) and new_key in old_key:
                     return ""
@@ -302,10 +310,10 @@ class DraftStateMachine:
                 for idx, existing_short in enumerate(draft):
                     if existing_short in spatial_following_shorts:
                         draft.insert(idx, short_name)
-                        pick_meta.insert(idx, (now_ts, new_key))
+                        pick_meta.insert(idx, (now_ts, new_key, hit_cx))
                         return "inserted"
             draft.append(short_name)
-            pick_meta.append((now_ts, new_key))
+            pick_meta.append((now_ts, new_key, hit_cx))
             return "appended"
         return ""
 
@@ -667,6 +675,7 @@ class DraftStateMachine:
                         now_ts=now_ts,
                         max_len=5,
                         spatial_following_shorts=following_opp,
+                        hit_cx=opp_hit_cxs.get(hit.short_name),
                     )
                     if outcome:
                         self.last_draft_change_time = now_ts
@@ -686,8 +695,10 @@ class DraftStateMachine:
                 if (now_ts - self.last_draft_change_time) > self.PARTIAL_DRAFT_TIMEOUT:
                     self.phase = DraftPhase.SLEEP
 
-        # Parse ally picks bounded by opponent pick count (+1 catch-up allowance if ally flips first)
-        ally_max_len = min(5, len(self.opp_draft) + 1) if self.opp_draft else 0
+        # Strict opponent-confirmed interlocking lock:
+        # Ally picks NEVER lock ahead of confirmed opponent picks (`len(my_draft) <= len(opp_draft)`),
+        # allowing the player to change hovered/selected cards freely until countdown ends & opponent confirms.
+        ally_max_len = min(5, len(self.opp_draft)) if self.opp_draft else 0
         if self.remembered_opp_ban and ally_max_len > 0:
             my_hits_to_apply = matched_my_hits if full_text_opp else self._collect_hits(my_texts, matcher)
             my_hit_cxs = self._extract_ordered_hit_cxs(ordered_ocr_my, my_hits_to_apply, matcher)
@@ -711,6 +722,7 @@ class DraftStateMachine:
                     now_ts=now_ts,
                     max_len=ally_max_len,
                     spatial_following_shorts=following_my,
+                    hit_cx=my_hit_cxs.get(hit.short_name),
                 )
                 if outcome:
                     self.last_draft_change_time = now_ts

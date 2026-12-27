@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from onmyoji_helper.domain.models import CropOffset
+from onmyoji_helper.infra.win32_window import Rect, get_window_outer_rect
 from onmyoji_helper.ui.tactical_panel import AITacticalUI
 
 if TYPE_CHECKING:
@@ -34,11 +35,17 @@ class BattlePresenter:
         self._overlay_ui_alive: bool = False
         self._ai_ui_internal: bool = False
         self._overlay_ui_internal: bool = False
+        self._last_docked_game_rect: Rect | None = None
+        self._last_docked_red_mode: bool | None = None
+        self._fullscreen_hide_notified: bool = False
 
     def bump_epoch(self) -> int:
         """Advances the UI session epoch so stale queued `.after(0, ...)` callbacks are dropped."""
         self._session_epoch += 1
         self._overlay_generation += 1
+        self._last_docked_game_rect = None
+        self._last_docked_red_mode = None
+        self._fullscreen_hide_notified = False
         return self._session_epoch
 
     def needs_windows(self, show_overlay: bool) -> bool:
@@ -72,6 +79,9 @@ class BattlePresenter:
         show_overlay: bool,
         on_closed_by_user: Callable[[], None],
         is_cancelled_fn: Callable[[], bool],
+        game_hwnd: int = 0,
+        is_red_mode: bool = False,
+        on_panel_hidden: Callable[[], None] | None = None,
     ) -> None:
         """Schedules creation or refresh of tactical and HUD windows on the main thread."""
         req_epoch = self._session_epoch
@@ -82,10 +92,32 @@ class BattlePresenter:
                 return
             try:
                 if self.ai_ui is None or not self.ai_ui.winfo_exists():
-                    self.ai_ui = AITacticalUI(root_window, close_callback=on_closed_by_user)
+                    self.ai_ui = AITacticalUI(
+                        root_window,
+                        close_callback=on_closed_by_user,
+                        game_hwnd=game_hwnd,
+                        is_red_mode=is_red_mode,
+                    )
                     self._ai_ui_internal = True
+                    docked = not getattr(self.ai_ui, "_hidden_for_no_space", False)
                 else:
-                    self.ai_ui.update_advice("⏳ 正在分析新對局戰術...")
+                    docked = (
+                        self.ai_ui.dock_outside_game(
+                            game_hwnd=game_hwnd,
+                            hide_if_no_space=is_red_mode,
+                        )
+                        if game_hwnd
+                        else True
+                    )
+                    if docked:
+                        self.ai_ui.update_advice("⏳ 正在分析新對局戰術...")
+                if game_hwnd:
+                    self._last_docked_game_rect = get_window_outer_rect(game_hwnd, use_root=True)
+                    self._last_docked_red_mode = bool(is_red_mode)
+                if not docked and is_red_mode and not self._fullscreen_hide_notified:
+                    self._fullscreen_hide_notified = True
+                    if callable(on_panel_hidden):
+                        on_panel_hidden()
                 self._ai_ui_alive = True
             except Exception as exc:
                 self._ai_ui_alive = False
@@ -100,6 +132,8 @@ class BattlePresenter:
                     if self.overlay_ui is None or not self.overlay_ui.winfo_exists():
                         self.overlay_ui = BattleOverlayUI(root_window)
                         self._overlay_ui_internal = True
+                    if game_hwnd and hasattr(self.overlay_ui, "sync_position"):
+                        self.overlay_ui.sync_position(game_hwnd)
                     self._overlay_ui_alive = True
                 except Exception as exc:
                     self._overlay_ui_alive = False
@@ -119,6 +153,47 @@ class BattlePresenter:
             root_window.after(0, _create)
         except Exception as exc:
             self._warn_throttled(f"⚠️ [BattlePresenter] 排程 UI 初始化失敗: {exc}")
+
+    def sync_tactical_panel(
+        self,
+        root_window: tk.Tk | None,
+        game_hwnd: int,
+        is_red_mode: bool,
+        is_cancelled_fn: Callable[[], bool],
+        on_panel_hidden: Callable[[], None] | None = None,
+    ) -> None:
+        """Re-docks `AITacticalUI` outside `game_hwnd` when the game moves, resizes, or changes mode."""
+        if root_window is None or not game_hwnd or self.ai_ui is None or not self._ai_ui_internal:
+            return
+        game_rect = get_window_outer_rect(game_hwnd, use_root=True)
+        if (
+            game_rect == self._last_docked_game_rect
+            and bool(is_red_mode) == self._last_docked_red_mode
+        ):
+            return
+        self._last_docked_game_rect = game_rect
+        self._last_docked_red_mode = bool(is_red_mode)
+        req_epoch = self._session_epoch
+
+        def _dock() -> None:
+            if req_epoch != self._session_epoch or is_cancelled_fn() or self.ai_ui is None:
+                return
+            if not self.ai_ui.winfo_exists():
+                self._ai_ui_alive = False
+                return
+            docked = self.ai_ui.dock_outside_game(
+                game_hwnd=game_hwnd,
+                hide_if_no_space=is_red_mode,
+            )
+            if not docked and is_red_mode and not self._fullscreen_hide_notified:
+                self._fullscreen_hide_notified = True
+                if callable(on_panel_hidden):
+                    on_panel_hidden()
+
+        try:
+            root_window.after(0, _dock)
+        except Exception as exc:
+            logger.debug(f"[BattlePresenter] Tactical panel sync skipped: {exc}")
 
     def schedule_overlay_frame(
         self,
@@ -158,7 +233,8 @@ class BattlePresenter:
                     self._overlay_ui_alive = False
                 return
             try:
-                self.overlay_ui.sync_position(hwnd)
+                if self.overlay_ui.sync_position(hwnd) is False:
+                    return
                 self.overlay_ui.clear()
                 if total_alive > 0:
                     self.overlay_ui.update_targets(

@@ -635,6 +635,46 @@ class StateParser:
             slot_targets.append((slot_name, tx, ty, slot_radius, target_pos is not None))
 
         matches = self._solve_order_preserving_assignment(slot_targets, boxes)
+
+        # Cold-start partial-frame recovery: when no baseline is locked yet and 2..4 units appear
+        # on an off-center zoomed/wide arena angle leaving unmatched boxes, try bounded horizontal
+        # formation alignment and adopt ONLY if it strictly increases matched detections.
+        if not baseline and 2 <= len(boxes) <= 4 and len(matches) < len(boxes) and len(slot_targets) >= len(boxes):
+            box_xs = [float(b["cx"]) for b in boxes]
+            best_matches = matches
+            best_score = (len(matches), -sum(m[2] for m in matches) if matches else -1e9, 0.0)
+            k = len(box_xs)
+            n_t = len(slot_targets)
+            min_dx = -screen_width * 0.24
+            max_dx = screen_width * 0.18
+            for start in range(n_t - k + 1):
+                sub_targets = slot_targets[start : start + k]
+                sub_med_x = float(np.median([t[1] for t in sub_targets]))
+                box_med_x = float(np.median(box_xs))
+                dx_shift = max(min_dx, min(max_dx, box_med_x - sub_med_x))
+                if abs(dx_shift) < 12.0:
+                    continue
+                shifted_targets = [
+                    (
+                        s_name,
+                        max(screen_width * 0.02, min(screen_width * 0.98, tx + dx_shift)),
+                        ty,
+                        rad,
+                        h2d,
+                    )
+                    for (s_name, tx, ty, rad, h2d) in slot_targets
+                ]
+                cand_matches = self._solve_order_preserving_assignment(shifted_targets, boxes)
+                cand_score = (
+                    len(cand_matches),
+                    -sum(m[2] for m in cand_matches) if cand_matches else -1e9,
+                    -abs(dx_shift),
+                )
+                if len(cand_matches) > len(matches) and cand_score > best_score:
+                    best_score = cand_score
+                    best_matches = cand_matches
+            matches = best_matches
+
         assigned_slots: set[str] = set()
         assigned_boxes: set[int] = set()
         residuals: list[float] = []

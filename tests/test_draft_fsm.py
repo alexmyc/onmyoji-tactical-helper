@@ -387,10 +387,90 @@ def test_stutter_recovery_catch_up_simultaneous_and_out_of_order_pick3() -> None
     assert snap_insert.opp_draft == ["離", "06", "須", "SP閻"]
     assert snap_insert.my_draft == ["須", "離", "骷", "06"]
 
-    # 3. Ally Pick 3 (+1 lead) still locks when enemy is at 2 picks, while Ban phase blocks ally picks
+    # 3. Strict Opponent-Confirmed Interlocking Lock (Bug 1 regression):
+    #    - Ally picks cannot outnumber locked opponent picks during countdown
+    #    - Switching ally card before opponent confirms replaces cleanly and locks only after enemy confirms
+    #    - Same-column clipped raw substrings (`鬼王酒吞童子` -> `酒吞童子`) never append duplicate picks even >8s later
+    ext_dict = sorted(
+        list(SORTED_DICT)
+        + [
+            ("鬼王酒吞童子", "鬼"),
+            ("酒吞童子", "酒吞"),
+            ("禪心雲外鏡", "禪"),
+            ("神啟荒", "SP荒"),
+            ("千姬", "千"),
+            ("面靈氣", "面"),
+        ],
+        key=lambda x: len(x[0]),
+        reverse=True,
+    )
     fsm3 = DraftStateMachine()
-    fsm3.step(_tok("禁選封陽君"), _tok("不知火"), SORTED_DICT, my_ban="禪", now=30.0)
+    fsm3.step(_tok("禁選封陽君"), _tok("不知火"), ext_dict, my_ban="禪", now=30.0)
     assert fsm3.my_draft == []
-    fsm3.step(_tok("不知火", "鈴鹿御前"), _tok("須佐之男", "不知火", "荒骷髏"), SORTED_DICT, my_ban="禪", now=32.0)
-    assert fsm3.opp_draft == ["離", "06"] and fsm3.my_draft == ["須", "離", "骷"]
+
+    # Opponent locks 2 picks -> ally can lock at most 2 picks (3rd slot candidate held uncommitted while enemy=2)
+    fsm3.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(220, 100, "荒骷髏")],
+        ext_dict,
+        my_ban="禪",
+        now=32.0,
+    )
+    assert fsm3.opp_draft == ["離", "06"]
+    assert fsm3.my_draft == ["須", "離"]
+
+    # Ally swaps tentative 3rd slot multiple times before opponent confirms 3rd pick -> still holds at 2 locked
+    fsm3.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(220, 100, "神啟荒")],
+        ext_dict,
+        my_ban="禪",
+        now=33.0,
+    )
+    assert fsm3.my_draft == ["須", "離"]
+
+    # Opponent locks 3rd pick (`鬼王酒吞童子`) -> ally 3rd slot (`神啟荒` -> `SP荒`) now locks!
+    fsm3.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前"), _box(740, 100, "鬼王酒吞童子")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(220, 100, "神啟荒")],
+        ext_dict,
+        my_ban="禪",
+        now=35.0,
+    )
+    assert fsm3.opp_draft == ["離", "06", "鬼"]
+    assert fsm3.my_draft == ["須", "離", "SP荒"]
+
+    # Even 8s later, same-column clipped substring `酒吞童子` near Slot 3 x=740 is suppressed instead of becoming Pick 4
+    fsm3.step(
+        [_box(580, 100, "不知火"), _box(660, 100, "鈴鹿御前"), _box(746, 100, "酒吞童子")],
+        [_box(380, 100, "須佐之男"), _box(300, 100, "不知火"), _box(220, 100, "神啟荒")],
+        ext_dict,
+        my_ban="禪",
+        now=43.5,
+    )
+    assert fsm3.opp_draft == ["離", "06", "鬼"]
+
+    # Stutter recovery: opponent locks Pick 4+5 while ally shows Pick 4+5 -> both catch up in spatial order
+    snap3, _ = fsm3.step(
+        [
+            _box(580, 100, "不知火"),
+            _box(660, 100, "鈴鹿御前"),
+            _box(740, 100, "鬼王酒吞童子"),
+            _box(820, 100, "大夜摩天閻魔"),
+            _box(900, 100, "八岐大蛇"),
+        ],
+        [
+            _box(380, 100, "須佐之男"),
+            _box(300, 100, "不知火"),
+            _box(220, 100, "神啟荒"),
+            _box(140, 100, "千姬"),
+            _box(60, 100, "面靈氣"),
+        ],
+        ext_dict,
+        my_ban="禪",
+        now=45.0,
+    )
+    assert snap3.opp_draft == ["離", "06", "鬼", "SP閻", "蛇"]
+    assert snap3.my_draft == ["須", "離", "SP荒", "千", "面"]
+
 

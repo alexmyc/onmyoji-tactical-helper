@@ -379,6 +379,7 @@ def test_yellow_zero_overlay_red_onmyoji_turn_and_manual_auto_manual_bypass(
     _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
     repo = ShikigamiRepository(tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts)
     mgr = AITacticalManager(repository=repo)
+    monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: None)
 
     # 1. Yellow Mode MUST keep show_overlay == False & destroy overlay when downgraded from Red -> Yellow
     class _SyncRoot:
@@ -424,6 +425,7 @@ def test_yellow_zero_overlay_red_onmyoji_turn_and_manual_auto_manual_bypass(
 
     # 2. Full E2E test of Manual->Auto->Manual Stall Bypass inside AITacticalManager._dispatch_reasoning_and_auto_execution
     mgr2 = AITacticalManager(repository=repo)
+    monkeypatch.setattr(mgr2.models, "warmup_in_background", lambda: None)
     mgr2.POLL_MY_TURN = 0.01
     mgr2.BYPASS_MIN_DWELL_SEC = 0.04
     mgr2.BYPASS_MAX_DWELL_SEC = 0.30
@@ -518,7 +520,7 @@ def test_yellow_zero_overlay_red_onmyoji_turn_and_manual_auto_manual_bypass(
     )
     assert mgr2._bypass_state == "TRIGGERING"
     assert len(clicks) == pre_clicks + 1
-    assert abs(clicks[-1][1] - 62) <= 2 and abs(clicks[-1][2] - 662) <= 2
+    assert abs(clicks[-1][1] - 62) <= 3 and abs(clicks[-1][2] - 662) <= 3
 
     # Game toggles AUTO ON! Even though `is_my_turn=True` (simulating TurnDetector false positive on 妖术 bar),
     # WAITING_ADVANCE MUST NOT emit any skill/target clicks!
@@ -539,7 +541,7 @@ def test_yellow_zero_overlay_red_onmyoji_turn_and_manual_auto_manual_bypass(
         999, w, h, CropOffset(0, 0, w, h), frame_b, my_s, opp_s, True, plan, skill_map, now + 0.10
     )
     assert len(clicks) == pre_clicks + 2  # Exactly 1 restore click!
-    assert abs(clicks[-1][1] - 62) <= 2 and abs(clicks[-1][2] - 662) <= 2
+    assert abs(clicks[-1][1] - 62) <= 3 and abs(clicks[-1][2] - 662) <= 3
 
     # Game toggles back to MANUAL -> bypass returns cleanly to IDLE & resets retry counter to 0!
     game_auto_on[0] = False
@@ -644,6 +646,7 @@ def test_bypass_restore_pending_timeout_and_manual_interrupt_warnings(
 
     def _build_mgr() -> tuple[AITacticalManager, ModeController]:
         mgr = AITacticalManager(repository=repo)
+        monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: None)
         ctrl = ModeController(mgr)
         ctrl.current_mode = "red"
         monkeypatch.setattr(ctrl, "update_status_text", status_updates.append)

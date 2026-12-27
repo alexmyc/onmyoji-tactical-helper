@@ -1,12 +1,15 @@
 """Win32 Window Handle Inspection, Extended Styles, and Focus Handback Utilities."""
 
 import ctypes
+import ctypes.wintypes as wintypes
 import logging
 import sys
 import tkinter as tk
 from typing import Any
 
 logger = logging.getLogger("OnmyojiHelper")
+
+Rect = tuple[int, int, int, int]
 
 GWL_EXSTYLE: int = -20
 WS_EX_TRANSPARENT: int = 0x00000020
@@ -85,9 +88,10 @@ def get_window_title(hwnd: int) -> str:
 def get_tk_win32_hwnd(tk_window: tk.Misc) -> int:
     """Returns the native outer Win32 wrapper HWND for a Tkinter Toplevel or Tk widget."""
     child_hwnd = int(tk_window.winfo_id())
-    if _user32 is None:
+    if _user32 is None or not child_hwnd:
         return child_hwnd
-    parent_hwnd = int(_user32.GetParent(child_hwnd))
+    raw_parent = _user32.GetParent(child_hwnd)
+    parent_hwnd = int(raw_parent) if raw_parent else 0
     return parent_hwnd if parent_hwnd else child_hwnd
 
 
@@ -120,6 +124,131 @@ def matches_game_foreground(fg_hwnd: int, game_hwnd: int, game_root: int, game_p
         return True
     fg_pid = get_window_pid(fg_hwnd)
     return bool(fg_pid > 0 and game_pid > 0 and fg_pid == game_pid)
+
+
+def rect_intersection_area(rect_a: Rect, rect_b: Rect) -> int:
+    """Returns the intersection area in square pixels between two `(left, top, right, bottom)` rects."""
+    ix = max(0, min(int(rect_a[2]), int(rect_b[2])) - max(int(rect_a[0]), int(rect_b[0])))
+    iy = max(0, min(int(rect_a[3]), int(rect_b[3])) - max(int(rect_a[1]), int(rect_b[1])))
+    return ix * iy
+
+
+def get_window_outer_rect(hwnd: int, use_root: bool = True) -> Rect | None:
+    """Returns physical `(left, top, right, bottom)` bounds via Win32 `GetWindowRect`."""
+    if not hwnd or win32gui is None:
+        return None
+    try:
+        target = get_root_hwnd(hwnd) if use_root else int(hwnd)
+        if not target or not win32gui.IsWindow(target):
+            return None
+        left, top, right, bottom = win32gui.GetWindowRect(target)
+        if right <= left or bottom <= top:
+            return None
+        return (int(left), int(top), int(right), int(bottom))
+    except Exception:
+        return None
+
+
+def enumerate_monitor_work_areas() -> list[Rect]:
+    """Enumerates taskbar-free physical work areas `(left, top, right, bottom)` across all displays."""
+    if sys.platform != "win32" or _user32 is None:
+        return [(0, 0, 1920, 1080)]
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    areas: list[tuple[bool, Rect]] = []
+    proc_type = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.LPARAM,
+    )
+
+    def _callback(hmon: Any, _hdc: Any, _lprect: Any, _lparam: Any) -> bool:
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        if _user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            rc = mi.rcWork
+            if rc.right > rc.left and rc.bottom > rc.top:
+                is_primary = bool(mi.dwFlags & 1)
+                areas.append((is_primary, (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))))
+        return True
+
+    try:
+        cb = proc_type(_callback)
+        _user32.EnumDisplayMonitors(0, 0, cb, 0)
+    except Exception as exc:
+        logger.debug(f"[Win32Window] EnumDisplayMonitors fallback: {exc}")
+
+    if not areas:
+        try:
+            sw = int(_user32.GetSystemMetrics(0) or 1920)
+            sh = int(_user32.GetSystemMetrics(1) or 1080)
+            return [(0, 0, sw, sh)]
+        except Exception:
+            return [(0, 0, 1920, 1080)]
+
+    areas.sort(key=lambda item: (0 if item[0] else 1, item[1][0], item[1][1]))
+    return [rect for _, rect in areas]
+
+
+def is_window_above(top_hwnd: int, bottom_hwnd: int, max_steps: int = 128) -> bool:
+    """Returns True if `top_hwnd` precedes `bottom_hwnd` in the Win32 Z-order."""
+    if not top_hwnd or not bottom_hwnd or top_hwnd == bottom_hwnd or win32gui is None or win32con is None:
+        return True
+    try:
+        curr = int(top_hwnd)
+        steps = 0
+        while curr and steps < max_steps:
+            nxt = int(win32gui.GetWindow(curr, win32con.GW_HWNDNEXT) or 0)
+            if nxt == int(bottom_hwnd):
+                return True
+            curr = nxt
+            steps += 1
+        # Check reverse briefly: if bottom_hwnd appears BEFORE top_hwnd, top_hwnd is definitely below it
+        curr = int(bottom_hwnd)
+        steps = 0
+        while curr and steps < max_steps:
+            nxt = int(win32gui.GetWindow(curr, win32con.GW_HWNDNEXT) or 0)
+            if nxt == int(top_hwnd):
+                return False
+            curr = nxt
+            steps += 1
+    except Exception:
+        return True
+    return True
+
+
+def set_window_outer_rect(
+    hwnd: int,
+    rect: Rect,
+    topmost: bool = True,
+    show: bool = True,
+) -> bool:
+    """Moves and resizes a native window to exact outer `(left, top, right, bottom)` bounds."""
+    if not hwnd or win32gui is None or win32con is None:
+        return False
+    left, top, right, bottom = rect
+    w = max(1, int(right) - int(left))
+    h = max(1, int(bottom) - int(top))
+    try:
+        z_order = win32con.HWND_TOPMOST if topmost else win32con.HWND_NOTOPMOST
+        flags = win32con.SWP_NOACTIVATE | (win32con.SWP_SHOWWINDOW if show else win32con.SWP_NOZORDER)
+        if topmost or not show:
+            win32gui.SetWindowPos(int(hwnd), z_order, int(left), int(top), w, h, flags)
+        else:
+            win32gui.SetWindowPos(int(hwnd), win32con.HWND_NOTOPMOST, int(left), int(top), w, h, flags)
+        return True
+    except Exception as exc:
+        logger.debug(f"[Win32Window] set_window_outer_rect skipped: {exc}")
+        return False
 
 
 def focus_game_root_window(hwnd: int) -> bool:
