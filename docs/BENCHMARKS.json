@@ -1,5 +1,6 @@
 {
   "metadata": {
+    "version": "2.0.2",
     "python_version": "3.12.1",
     "platform": "Windows-10-10.0.19045-SP0",
     "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
@@ -13,11 +14,11 @@
     "xmind_counter_tree_scoring": {
       "iterations": 1000,
       "runs": 5,
-      "p50_ms": 0.0648,
-      "p95_ms": 0.0705,
-      "p99_ms": 0.0983,
-      "mean_ms": 0.0662,
-      "p99_stdev_ms": 0.0227
+      "p50_ms": 0.0565,
+      "p95_ms": 0.059,
+      "p99_ms": 0.0616,
+      "mean_ms": 0.0569,
+      "p99_stdev_ms": 0.0078
     },
     "shikigami_repo_lru_lookup": {
       "iterations": 2000,
@@ -31,54 +32,54 @@
     "noisy_2d_affine_spatial_tracker": {
       "iterations": 500,
       "runs": 5,
-      "p50_ms": 0.264,
-      "p95_ms": 0.3207,
-      "p99_ms": 0.4634,
-      "mean_ms": 0.2692,
-      "p99_stdev_ms": 0.1027
+      "p50_ms": 0.237,
+      "p95_ms": 0.2571,
+      "p99_ms": 0.2783,
+      "mean_ms": 0.2368,
+      "p99_stdev_ms": 0.0358
     },
     "mixed_dpi_coordinate_projection": {
       "iterations": 2000,
       "runs": 5,
-      "p50_ms": 0.003,
-      "p95_ms": 0.0032,
-      "p99_ms": 0.0036,
-      "mean_ms": 0.0031,
-      "p99_stdev_ms": 0.0001
+      "p50_ms": 0.0027,
+      "p95_ms": 0.0028,
+      "p99_ms": 0.0032,
+      "mean_ms": 0.0027,
+      "p99_stdev_ms": 0.0011
     },
     "draft_roi_motion_diff_gate": {
       "iterations": 1000,
       "runs": 5,
-      "p50_ms": 0.4646,
-      "p95_ms": 0.4877,
-      "p99_ms": 0.5843,
-      "mean_ms": 0.4697,
-      "p99_stdev_ms": 0.0325
+      "p50_ms": 0.4133,
+      "p95_ms": 0.4226,
+      "p99_ms": 0.4331,
+      "mean_ms": 0.413,
+      "p99_stdev_ms": 0.0416
     },
     "turn_detector_sobel_hsv_full_pass": {
       "iterations": 150,
       "runs": 5,
-      "p50_ms": 1.9942,
-      "p95_ms": 2.2268,
-      "p99_ms": 3.4595,
-      "mean_ms": 2.0311,
-      "p99_stdev_ms": 0.5307
+      "p50_ms": 1.9011,
+      "p95_ms": 2.0299,
+      "p99_ms": 2.7141,
+      "mean_ms": 1.928,
+      "p99_stdev_ms": 0.3523
     },
     "e2e_synthetic_frame_to_hud": {
       "iterations": 150,
       "runs": 5,
-      "p50_ms": 2.4007,
-      "p95_ms": 2.8548,
-      "p99_ms": 3.0306,
-      "mean_ms": 2.4657,
-      "p99_stdev_ms": 0.4048
+      "p50_ms": 2.2621,
+      "p95_ms": 2.3907,
+      "p99_ms": 2.4782,
+      "mean_ms": 2.2787,
+      "p99_stdev_ms": 0.0633
     }
   },
   "idle_polling_cpu": {
     "poll_interval_sec": 1.2,
     "polls_executed": 200,
     "per_poll_cpu_ms": 0.4688,
-    "wall_seconds": 0.0926,
+    "wall_seconds": 0.0835,
     "cpu_cores": 16,
     "process_cpu_pct_single_core": 0.0391,
     "host_cpu_pct_normalized": 0.0024
@@ -88,29 +89,29 @@
     "model_file": "gemma-4-E2B-it-Q4_K_M.gguf",
     "model_size_gb": 2.89,
     "baseline_working_set_mb": 2.5,
-    "baseline_private_commit_mb": 943.9,
+    "baseline_private_commit_mb": 943.1,
     "cycles": [
       {
         "cycle": 1,
-        "load_seconds": 4.369,
-        "unload_seconds": 0.655,
-        "loaded_working_set_mb": 1662.1,
-        "unloaded_working_set_mb": 2.1,
-        "reclaimed_working_set_mb": 1660.0,
-        "loaded_private_commit_mb": 3755.1,
-        "unloaded_private_commit_mb": 1008.0,
-        "reclaimed_private_commit_mb": 2747.1
+        "load_seconds": 2.51,
+        "unload_seconds": 0.482,
+        "loaded_working_set_mb": 1661.6,
+        "unloaded_working_set_mb": 2.2,
+        "reclaimed_working_set_mb": 1659.4,
+        "loaded_private_commit_mb": 3752.6,
+        "unloaded_private_commit_mb": 1005.4,
+        "reclaimed_private_commit_mb": 2747.2
       },
       {
         "cycle": 2,
-        "load_seconds": 2.487,
-        "unload_seconds": 0.602,
-        "loaded_working_set_mb": 1583.6,
+        "load_seconds": 2.026,
+        "unload_seconds": 0.474,
+        "loaded_working_set_mb": 1578.1,
         "unloaded_working_set_mb": 2.1,
-        "reclaimed_working_set_mb": 1581.5,
-        "loaded_private_commit_mb": 3757.1,
-        "unloaded_private_commit_mb": 1009.3,
-        "reclaimed_private_commit_mb": 2747.8
+        "reclaimed_working_set_mb": 1576.0,
+        "loaded_private_commit_mb": 3753.7,
+        "unloaded_private_commit_mb": 1009.6,
+        "reclaimed_private_commit_mb": 2744.1
       }
     ]
   },

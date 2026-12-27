@@ -1,6 +1,6 @@
-# System Architecture Guide (`v2.0.1`)
+# System Architecture Guide (`v2.0.2`)
 
-This guide documents the unidirectional 7-layer modular architecture, symbolic XMind counter-tree logic, archived `YOLOv8n` training & unmodified 2D-affine spatial tracker, non-destructive 6th-unit Onmyoji spatial add-on, appearance-agnostic 6th-unit action-bar & cached skill-badge OCR, Red Mode `Manual -> Auto -> Manual` recovery state machine, type-enforced LLM/execution separation, post-match RAM cleanup, mixed-DPI coordinate projection, multi-profile Source Code Hardening workflow, and known limitations of **Onmyoji Tactical Helper (`v2.0.1`)**.
+This guide documents the unidirectional 7-layer modular architecture, symbolic XMind counter-tree logic, archived `YOLOv8n` training & 2D-affine spatial tracker (core 5-unit math preserved and extended with cold-start partial-frame alignment), non-destructive 6th-unit Onmyoji spatial add-on, appearance-agnostic 6th-unit action-bar & cached skill-badge OCR, Red Mode `Manual -> Auto -> Manual` recovery state machine, type-enforced LLM/execution separation, post-match RAM cleanup, mixed-DPI coordinate projection, multi-profile Source Code Hardening workflow, and known limitations of **Onmyoji Tactical Helper (`v2.0.2`)**.
 
 ---
 
@@ -81,8 +81,8 @@ Training configurations and validation metrics are archived in [`docs/model_arti
 
 ![YOLOv8n Validation Confusion Matrix](model_artifacts/confusion_matrix.png)
 
-### 3.2 Untouched 5v5 Core Tracker (`vision/spatial_tracker.py`)
-`StateParser` remains untouched (`0` code modifications across `v2.0.0`–`v2.0.1`), preserving its empirically calibrated math across live and synthetic stress tests:
+### 3.2 Core 5v5 Spatial Tracker (`vision/spatial_tracker.py`)
+`StateParser` preserves its empirically calibrated 5-unit DP, RANSAC affine, and EMA tracking math (extended in `v2.0.2` with a bounded cold-start `2–4` box horizontal formation alignment fallback when no 5-unit baseline is locked yet):
 - **Actionable Turn-UI Calibration**: `AITacticalManager` executes `StateParser.reset_baseline()` when `TurnDetector.is_my_turn == True` confirms opening pre-emptive animations have settled (using a `3.5s` opponent-first provisional fallback followed by mandatory first-turn recalibration).
 - **Symmetric Formation Refresh + Uniform DP + RANSAC 2D Affine**: Enforces symmetric gap-ratio coherence across enemy/ally formations, uniform per-slot DP skip penalties (`max(radius) + 1.0`), rigid pan pre-alignment for $< 5$ survivors, RANSAC `cv2.estimateAffinePartial2D`, velocity-adaptive EMA with `3.5s` ultimate-VFX occlusion bridging, Pass-2 revival re-acquisition, and partial-camp drift self-healing.
 
@@ -155,7 +155,7 @@ stateDiagram-v2
 
 ### 5.3 Type-Enforced Target Authority & Post-Join LLM RAM Reclamation
 1. **Type-Level Separation (`DeterministicActionPlan` vs. `LLMAdviceResult`)**: `AITacticalManager._sync_turn_and_resolve_action` resolves skill and target via `TargetSelector` + `ShikigamiRepository` into `DeterministicActionPlan`, while `TacticalEngine.get_tactical_advice()` returns `LLMAdviceResult(advice, mode, is_fallback)` (normalized by `ModelLifecycleManager.run_llm_advice` under `llm_lock`)—structurally omitting `chosen_skill`, `target_slot`, and `target_is_enemy` so LLM text output cannot alter click targets. `AutoBattleExecutor.execute_turn_action` aborts single-target casts before clicking any skill button if no valid target coordinates resolve.
-2. **Post-Join `unload_epoch` Race Guard & `Llama.close()`**: In `close_ui_sync()`, `reset_for_next_match()`, and `reset_to_blank()`, `AITacticalManager` joins worker threads, locks detector resets under `yolo_lock`, and waits for async AI workers to exit *before* sampling `models.get_epoch()` and invoking `unload_all(expected_epoch)`. `TacticalEngine.release()` invokes `llm.close()`, double `gc.collect()`, `torch.cuda.empty_cache()` + `ipc_collect()`, and Win32 `SetProcessWorkingSetSize(-1, -1)`—reclaiming **`2,747.1–2,747.8 MB`** private commit in `scripts/run_benchmarks.py` and **`2,756.34 MB` Peak RSS** (`+0.30 MB` drift across 9 unloads on the `Windows 10` / `RTX 3080 Laptop` test host using offline recorded PvP streams; actual savings vary with GPU driver and OS memory state).
+2. **Post-Join `unload_epoch` Race Guard & `Llama.close()`**: In `close_ui_sync()`, `reset_for_next_match()`, and `reset_to_blank()`, `AITacticalManager` joins worker threads, locks detector resets under `yolo_lock`, and waits for async AI workers to exit *before* sampling `models.get_epoch()` and invoking `unload_all(expected_epoch)`. `TacticalEngine.release()` invokes `llm.close()`, double `gc.collect()`, `torch.cuda.empty_cache()` + `ipc_collect()`, and Win32 `SetProcessWorkingSetSize(-1, -1)`—reclaiming **`2,744.1–2,747.2 MB`** private commit in `scripts/run_benchmarks.py` and **`2,756.34 MB` Peak RSS** (`+0.30 MB` drift across 9 unloads on the `Windows 10` / `RTX 3080 Laptop` test host using offline recorded PvP streams; actual savings vary with GPU driver and OS memory state).
 
 ### 5.4 Mixed-DPI Physical Coordinate Projection (`automation/coordinate_mapper.py`)
 $$
@@ -173,7 +173,7 @@ Shared identically by `BattleOverlayUI` and `AutoBattleExecutor`, clamped inside
 | :--- | :--- | :--- |
 | **`MainThread` (Tkinter)** | `50 ms` UI drain + `.after(0)` | Sole owner of Tkinter widgets (`BattlePresenter` uses `_session_epoch`, `_overlay_generation`, thread-safe `needs_windows()`, `destroy_overlay()`, and lazy `BattleOverlayUI` import); `64`-bit `WS_EX_NOACTIVATE` bindings. |
 | **`ocr_worker`** | `0.5s / 0.7s / 1.2s / 4.5s` (`0.6s` pending) | Pauses cleanly during `DemoSandboxWindow`; runs startup idle warmup, `8x4` motion-diff gating, dark-rescued `RapidOCR`, and `reset_for_next_match()` on settlement/lobby detection. |
-| **`BattleCoordinatorLoop`** | `0.20s` (ally) / `0.35s` (enemy) | Acquires `yolo_lock` around `YOLOv8n`, `onmyoji_spatial_addon`, untouched `StateParser`, and `ActionBarDetector`; steps `AutoModeButtonDetector` & `Manual->Auto->Manual` state machine; triggers post-join `unload_all(expected_epoch)`. |
+| **`BattleCoordinatorLoop`** | `0.20s` (ally) / `0.35s` (enemy) | Acquires `yolo_lock` around `YOLOv8n`, `onmyoji_spatial_addon`, `StateParser`, and `ActionBarDetector`; steps `AutoModeButtonDetector` & `Manual->Auto->Manual` state machine; triggers post-join `unload_all(expected_epoch)`. |
 | **`AsyncGemmaWorker`** | Turn edge (`>= 3.0s` cooldown) | Acquires independent `llm_lock` for advisory `LLMAdviceResult` reasoning without blocking deterministic execution or `0.20s` HUD refresh. |
 | **`RedModeKillSwitch`** | `50 ms` `stop_event.wait` | Generation-guarded (`_monitor_gen`) daemon polling `F12` / `ESC` hotkeys (`50 ms` cadence); disarms `auto_battle_enabled` in user space and schedules asynchronous `MainThread` HUD teardown. |
 
@@ -197,8 +197,8 @@ The controls and test tiers below are **self-mapped to ISO/IEC 25010, 27001, and
 
 | Concept Area | Architectural Realization & Observed Control |
 | :--- | :--- |
-| **ISO/IEC 25010 — Functional Suitability** | Unidirectional 7-layer dependency graph (`37` layered modules) with AST-guarded `infra/` and `domain/` boundaries, `TacticalEngineProtocol` DI, type-enforced `DeterministicActionPlan` / `LLMAdviceResult` separation, and non-destructive spatial add-on around unmodified `StateParser`. |
-| **ISO/IEC 25010 — Performance Efficiency** | `2.401 ms` synthetic E2E P50 (`scripts/run_benchmarks.py`), `13.13 ms` recorded-frame GPU E2E P50 (`0.05 ms` spatial add-on P50, `0.41%–0.66%` projected 4-FPS CPU across 105 offline recorded frames on RTX 3080 Laptop; `0.4688 ms/poll` isolated diff gate = `0.0391%` single-core), and `2,747.1–2,756.34 MB` test-host RAM cleanup (`+0.30 MB` 9-cycle drift). |
+| **ISO/IEC 25010 — Functional Suitability** | Unidirectional 7-layer dependency graph (`37` layered modules) with AST-guarded `infra/` and `domain/` boundaries, `TacticalEngineProtocol` DI, type-enforced `DeterministicActionPlan` / `LLMAdviceResult` separation, and non-destructive spatial add-on around `StateParser`. |
+| **ISO/IEC 25010 — Performance Efficiency** | `2.262 ms` synthetic E2E P50 (`scripts/run_benchmarks.py`), `13.13 ms` recorded-frame GPU E2E P50 (`0.05 ms` spatial add-on P50, `0.41%–0.66%` projected 4-FPS CPU across 105 offline recorded frames on RTX 3080 Laptop; `0.4688 ms/poll` isolated diff gate = `0.0391%` single-core), and `2,744.1–2,756.34 MB` test-host RAM cleanup (`+0.30 MB` 9-cycle drift). |
 | **ISO/IEC 25010 — Reliability & Fault Tolerance** | Actionable `is_my_turn` calibration, symmetric drift self-healing, `Manual -> Auto -> Manual` recovery with `pending_auto_restore` and explicit interrupt warnings, pre-click single-target validation, `_overlay_generation` stale-draw guard, `MAX_TURN_RETRIES = 5` circuit breaker, `50 ms` polling kill-switch + async HUD teardown, and 0-VRAM rule fallback. |
 | **ISO/IEC 25010 — Maintainability & Portability** | `Ruff` + `Mypy` (`45` files, `0` errors), lazy `BattleOverlayUI` / optional `win32gui` guards for cross-platform non-Win32 test collection, pinned `rapidocr-onnxruntime==1.4.4`, and cross-platform `--demo` sandbox. |
 | **ISO/IEC 27001 & OWASP — Credential Isolation** | Untracked `.env`, 12-key `PACKAGED_DOTENV_ALLOWED_KEYS` filter, zero-credential `eval-sandbox` Dual Release Profile, Cython `.pyd` Source Code Hardening (not cryptography), frozen **Zero-Log by default** runtime policy (`ONMYOJI_ENABLE_FILE_LOG=1` opt-in), conditional UAC, and `%APPDATA%` lightweight XOR obfuscation (not encryption; see [SECURITY.md](../SECURITY.md)). |

@@ -39,6 +39,7 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import onmyoji_helper  # noqa: E402
 from onmyoji_helper.automation.coordinate_mapper import (  # noqa: E402
     CoordinateMapper,
     project_cropped_to_physical_client,
@@ -519,6 +520,7 @@ def main(argv: list[str] | None = None) -> None:
 
     results: dict[str, Any] = {
         "metadata": {
+            "version": onmyoji_helper.__version__,
             "python_version": platform.python_version(),
             "platform": platform.platform(),
             "processor": platform.processor() or platform.machine(),
@@ -526,6 +528,12 @@ def main(argv: list[str] | None = None) -> None:
             "numpy_version": np.__version__,
             "methodology": "warmup + median across 5 independent runs per stage",
             "command": "python scripts/run_benchmarks.py",
+            "scope_note": (
+                "Host- and sample-scoped measurements on Windows 10 x64 (16 logical cores). "
+                "idle_polling_cpu isolates the 120x80 image-diff gate normalized to 1.2s cadence "
+                "(excluding BitBlt capture and Tkinter redraws). LLM private-commit deltas depend "
+                "on Windows memory manager and CUDA driver state."
+            ),
         },
         "benchmarks": {
             "xmind_counter_tree_scoring": _measure(bench_xmind, iterations=1000, warmup=80, runs=5),

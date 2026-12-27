@@ -8,7 +8,7 @@ This document outlines the credential-isolation controls, **Zero-Log by default*
 
 | Release Track | Version | Security & Dependency Updates |
 | :--- | :---: | :--- |
-| **Current Release** | `v2.0.x` | Active (`main` branch & `v2.0.1` tag) |
+| **Current Release** | `v2.0.x` | Active (`main` branch & `v2.0.2` tag) |
 | **Previous Snapshot** | `v1.0.x` | Archived snapshot (`v1.0.0` tag) |
 | **Legacy Pre-1.0** | `< 1.0.0` | Unsupported (superseded by the 7-layer modular architecture) |
 
@@ -62,5 +62,5 @@ This project is published **for software engineering research, technical archite
 If you discover a security issue (such as credential leakage in packaging scripts, unsafe file handling, or privilege-boundary defects):
 
 1. **Do not open a public GitHub Issue** containing exploit details or sensitive paths.
-2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v2.0.1`).
+2. Report the finding privately via **GitHub Private Vulnerability Reporting** on the [repository Security tab](https://github.com/alexmyc/onmyoji-tactical-helper/security) with reproduction steps and affected commit/tag (`v2.0.2`).
 3. Maintainers aim to acknowledge reports within **72 hours** and publish a verified patch + regression test on `main`.
