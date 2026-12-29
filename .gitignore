@@ -52,3 +52,11 @@ venv/
 env/
 .vscode/
 .idea/
+
+# Local QA checklists & machine-local AI agent guardrails (never committed to public GitHub)
+.local_qa/
+.agent/
+.agents/
+.gemini/
+GEMINI.md
+AGENTS.md
