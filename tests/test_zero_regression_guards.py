@@ -966,9 +966,12 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     )
     mgr = AITacticalManager(repository=repo)
 
-    # 1. Pure _evaluate_yolo_match_end timing checks (Option A)
+    # 1. Pure _evaluate_yolo_match_end timing checks (Option 1 confirm + Option A settle)
     mgr.battle_has_started = True
+    # Confirm both enemy and ally units across 2 consecutive frames first
     assert mgr._evaluate_yolo_match_end(5, 5, False, 10.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(5, 5, False, 10.2) == (False, "")
+    assert mgr._combat_targets_confirmed is True
 
     # 1a. total_units == 0 requires 1.8s, even while _bypass_state is non-IDLE
     mgr._bypass_state = "WAITING_ADVANCE"
@@ -979,7 +982,8 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     # 1b. Single-side enemy wipe protects 2.4s cinematic ult & resets on is_my_turn=True, confirms at 2.5s
     mgr._reset_entry_gate_state()
     mgr.no_box_start_time = 0.0
-    assert mgr._evaluate_yolo_match_end(5, 5, False, 20.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(5, 5, True, 20.0) == (False, "")
+    assert mgr._combat_targets_confirmed is True
     assert mgr._evaluate_yolo_match_end(0, 5, False, 21.0) == (False, "")
     assert mgr._evaluate_yolo_match_end(0, 5, False, 23.4) == (False, "")
     assert mgr._evaluate_yolo_match_end(0, 5, True, 23.6) == (False, "")
@@ -990,7 +994,7 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     # 1c. Single-side ally wipe confirms at 2.5s
     mgr._reset_entry_gate_state()
     mgr.no_box_start_time = 0.0
-    assert mgr._evaluate_yolo_match_end(4, 4, False, 30.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(4, 4, True, 30.0) == (False, "")
     assert mgr._evaluate_yolo_match_end(4, 0, False, 31.0) == (False, "")
     assert mgr._evaluate_yolo_match_end(4, 0, False, 33.55) == (True, "ally_count == 0")
 
@@ -1071,6 +1075,7 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     monkeypatch.setattr(mgr2.presenter, "ensure_windows", lambda **_kw: None)
     monkeypatch.setattr(mgr2.presenter, "sync_tactical_panel", lambda **_kw: None)
     monkeypatch.setattr(mgr2.presenter, "schedule_advice_text", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "schedule_overlay_frame", lambda **_kw: None)
     monkeypatch.setattr(
         mgr2.presenter, "destroy_all", lambda _rw: destroy_calls.append("destroyed")
     )
@@ -1088,7 +1093,7 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
 
     def _turn_is_false(_img: np.ndarray, frame_seq: int = 0) -> bool:
         call_count[0] += 1
-        if call_count[0] >= 2:
+        if call_count[0] >= 3:
             enemy_wiped_phase[0] = True
         return False
 
@@ -1146,7 +1151,21 @@ def test_draft_phase_preemption_aborts_stale_combat_and_captures_next_match(
         )
     assert fsm.has_triggered_five_picks is True
 
-    # Combat debuffs while active still never reset
+    # Preemption MUST remain blocked inside the 25s post-5-pick guard (even if provisional combat is active)
+    choose_onmyoji_snap, _ = fsm.step(
+        _tok("禁選式神", "選擇出戰"),
+        _tok("我方禁選"),
+        sorted_dict,
+        my_ban="禪",
+        now=20.0,
+        is_combat_active=True,
+        multi_char_shorts=multi_shorts,
+    )
+    assert choose_onmyoji_snap.should_reset_battle is False
+    assert len(choose_onmyoji_snap.opp_draft) == 5
+    assert len(choose_onmyoji_snap.my_draft) == 5
+
+    # Combat debuffs past guard while active still never reset
     debuff_snap, _ = fsm.step(
         _tok("名士 禁療 禁錮"),
         [],
@@ -1294,3 +1313,178 @@ def test_draft_phase_preemption_aborts_stale_combat_and_captures_next_match(
     assert unload_epochs
     assert "hud_destroyed" in destroy_events
     assert "red_halted" in stop_events
+
+
+def test_prebattle_onmyoji_select_zero_targets_never_triggers_premature_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zero/partial/1-frame stray YOLO detections during 5-pick -> Choose Onmyoji pre-battle never
+    trigger match-end or wipe advice/HUD; settlement unlocks only after both camps confirm combat."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    mgr = AITacticalManager(repository=repo)
+    mgr.battle_has_started = True
+
+    # 1. Pre-battle Choose-Onmyoji & fade screens: > 5s of 0 units + ally-only + 1-frame stray glitch
+    for dt in (1.0, 3.0, 6.5):
+        assert mgr._evaluate_yolo_match_end(0, 0, False, dt) == (False, "")
+        assert mgr.no_box_start_time == 0.0
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 8.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 12.0) == (False, "")
+    assert mgr._combat_targets_confirmed is False
+
+    # 1-frame stray box glitch when not is_my_turn increments streak to 1 then decays back to 0 cleanly
+    assert mgr._evaluate_yolo_match_end(1, 1, False, 13.0) == (False, "")
+    assert mgr._combat_confirm_streak == 1 and mgr._combat_targets_confirmed is False
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 13.5) == (False, "")
+    assert mgr._combat_confirm_streak == 0 and mgr._combat_targets_confirmed is False
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 20.0) == (False, "")
+    assert mgr.no_box_start_time == 0.0
+
+    # Real combat: 2 consecutive off-turn both-camp frames latch _combat_targets_confirmed = True
+    assert mgr._evaluate_yolo_match_end(5, 5, False, 21.0, tracked_enemy_alive=5, tracked_ally_alive=5) == (False, "")
+    assert mgr._evaluate_yolo_match_end(5, 5, False, 21.2, tracked_enemy_alive=5, tracked_ally_alive=5) == (False, "")
+    assert mgr._combat_targets_confirmed is True
+
+    # Once confirmed, 1.8s total==0 cleanly triggers MATCH_ENDED
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 22.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 23.9) == (True, "total_units == 0")
+
+    # 2. Full _battle_loop verification: Choose-Onmyoji >4s keeps advice/draft intact, real battle -> wipe resets!
+    mgr2 = AITacticalManager(repository=repo)
+    mgr2.POLL_MY_TURN = 0.005
+    mgr2.POLL_OPP_TURN = 0.005
+    mgr2.POLL_ENTRY_SETTLE = 0.005
+    mgr2.MATCH_END_TOTAL_ZERO_SEC = 1.8
+    mgr2.MATCH_END_SINGLE_CAMP_WIPE_SEC = 2.5
+
+    w, h = 1280, 720
+    blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
+
+    class _Tensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def cpu(self) -> _Tensor:
+            return self
+
+        def numpy(self) -> np.ndarray:
+            return self._arr
+
+    class _Box:
+        def __init__(self, cls_id: int, cx: float, cy: float) -> None:
+            self.cls = [cls_id]
+            self.xyxy = [_Tensor(np.array([cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0], dtype=np.float32))]
+
+    class _Res:
+        def __init__(self, boxes: list[_Box]) -> None:
+            self.boxes = boxes
+
+    frame_step = [0]
+    sim_now = [200.0]
+
+    class _FakeCap:
+        def find_windows(self) -> list[Any]:
+            return []
+
+        def capture_frame(
+            self, hwnd: int, need_gray: bool = False, window_title: str = ""
+        ) -> CaptureFrame:
+            return CaptureFrame(
+                bgr=blank_frame,
+                gray=None,
+                hwnd=hwnd,
+                window_title=window_title,
+                crop=CropOffset(0, 0, w, h),
+            )
+
+    prebattle_preserved: list[tuple[bool, str, list[str], list[str]]] = []
+
+    def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        step = frame_step[0]
+        frame_step[0] += 1
+        # Steps 0..6 (> 4.5s at 0.8s/step): Choose Onmyoji / pre-battle (0 boxes, ally-only, 1 stray frame)
+        if step in (0, 1, 2, 5, 6):
+            return [_Res([])]
+        if step == 3:
+            return [_Res([_Box(1, w * 0.495, h * 0.63)])]
+        if step == 4:
+            return [_Res([_Box(0, w * 0.45, h * 0.31), _Box(1, w * 0.495, h * 0.63)])]
+        # Checkpoint right before real combat starts: pre-battle MUST NOT have reset!
+        if step == 7:
+            prebattle_preserved.append(
+                (
+                    mgr2._combat_targets_confirmed,
+                    mgr2.latest_advice_text,
+                    list(mgr2.my_draft_live),
+                    list(mgr2.opp_draft_live),
+                )
+            )
+            assert unload_calls == []
+            assert destroy_calls == []
+        # Steps 7..8: both camps live on battlefield -> confirms real combat started
+        if step in (7, 8):
+            opp_pts = [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
+            ally_pts = [(w * r, h * 0.63) for r in (0.13, 0.315, 0.495, 0.665, 0.835)]
+            return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+        # Steps 9+: post-combat victory empty screen -> triggers clean settlement!
+        return [_Res([])]
+
+    unload_calls: list[int | None] = []
+    destroy_calls: list[str] = []
+
+    def _record_unload2(expected_epoch: int | None = None) -> bool:
+        unload_calls.append(expected_epoch)
+        return True
+
+    monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
+    monkeypatch.setattr(battle_coord_mod, "win32gui", None)
+    monkeypatch.setattr(
+        battle_coord_mod.time,
+        "time",
+        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.8) or sim_now[0]),
+    )
+    monkeypatch.setattr(mgr2.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
+    monkeypatch.setattr(mgr2.models, "predict_yolo", _yolo_scripted)
+    monkeypatch.setattr(mgr2.models, "has_active_gpu_llm", lambda: False)
+    monkeypatch.setattr(mgr2.models, "unload_all", _record_unload2)
+    monkeypatch.setattr(mgr2.presenter, "ensure_windows", lambda **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "sync_tactical_panel", lambda **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "schedule_advice_text", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "schedule_overlay_frame", lambda **_kw: None)
+    monkeypatch.setattr(
+        mgr2.presenter, "destroy_all", lambda _rw: destroy_calls.append("destroyed")
+    )
+    monkeypatch.setattr(
+        mgr2.turn_detector, "is_my_turn", lambda _img, frame_seq=0: False
+    )
+    monkeypatch.setattr(
+        mgr2.turn_detector,
+        "detect_available_skills",
+        lambda _img, frame_seq=0: {"s1": False, "s2": False, "s3": False, "s4": False},
+    )
+
+    mgr2.battle_has_started = True
+    mgr2.latest_advice_text = "Pre-battle LLM tactical plan"
+    mgr2.enable_mode("red", has_locked_draft=True)
+    mgr2.is_active_session = True
+
+    mgr2._battle_loop(
+        cast(Any, None),
+        ["離", "封", "葛", "SP06", "連"],
+        ["玲", "SP桃", "葛", "酒吞", "季"],
+        preferred_hwnd=1234,
+        from_five_picks_lock=True,
+    )
+
+    assert len(prebattle_preserved) == 1
+    confirmed_before, advice_before, my_before, opp_before = prebattle_preserved[0]
+    assert confirmed_before is False
+    assert "戰術對策" in advice_before or "Pre-battle LLM tactical plan" in advice_before
+    assert my_before == ["離", "封", "葛", "SP06", "連"]
+    assert opp_before == ["玲", "SP桃", "葛", "酒吞", "季"]
+    assert unload_calls
+    assert "destroyed" in destroy_calls
+    assert mgr2.consume_match_ended() is True

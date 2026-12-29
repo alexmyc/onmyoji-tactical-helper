@@ -89,6 +89,7 @@ class AITacticalManager:
     BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
     MATCH_END_TOTAL_ZERO_SEC: float = 1.8
     MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 2.5
+    COMBAT_CONFIRM_FRAMES: int = 2
     AUTO_MODE_MANUAL_RESTORE_WARN: str = "⚠️ 遊戲目前仍處於內建「自動」模式，請手動點擊左下角切回"
     AUTO_MODE_RESTORE_FAIL_WARN: str = "⚠️ 無法確認切回手動（遊戲可能仍在自動模式），已觸發安全降級"
 
@@ -142,6 +143,8 @@ class AITacticalManager:
         self._single_wipe_start_time: float = 0.0
         self._observed_enemy_in_battle: bool = False
         self._observed_ally_in_battle: bool = False
+        self._combat_targets_confirmed: bool = False
+        self._combat_confirm_streak: int = 0
         self.session_start_time: float = 0.0
         self.has_calibrated_on_my_turn: bool = False
         self.is_provisional_baseline: bool = False
@@ -446,6 +449,8 @@ class AITacticalManager:
         self._single_wipe_start_time = 0.0
         self._observed_enemy_in_battle = False
         self._observed_ally_in_battle = False
+        self._combat_targets_confirmed = False
+        self._combat_confirm_streak = 0
 
     def _reset_bypass_state(self, reset_consecutive: bool = True) -> None:
         """Clears Red Mode Manual->Auto->Manual bypass state cleanly."""
@@ -472,16 +477,50 @@ class AITacticalManager:
         raw_ally_count: int,
         is_my_turn: bool,
         current_time: float,
+        tracked_enemy_alive: int | None = None,
+        tracked_ally_alive: int | None = None,
     ) -> tuple[bool, str]:
-        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (Option A).
+        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (Option 1 + Option A).
 
-        Evaluates un-graced combat box counts (`raw_opp_pts`, `raw_my_pts`) so `StateParser`'s
-        3.5s occlusion grace or a lingering `_bypass_state` cannot delay match-end cleanup:
-        - `total_units == 0` sustained for `MATCH_END_TOTAL_ZERO_SEC` triggers immediate settlement;
-        - Single-camp wipe (`enemy_count == 0` or `ally_count == 0` after both camps were seen)
-          sustained for `MATCH_END_SINGLE_CAMP_WIPE_SEC` while `not is_my_turn` triggers settlement.
+        Two-phase arming gate prevents premature match-end resets during 5-pick -> Choose Onmyoji
+        or pre-battle transitions where YOLO momentarily sees zero or single-camp boxes:
+        1) `_combat_targets_confirmed` remains False until both enemy (`>= 1`) and ally (`>= 1`)
+           combat units are detected & tracked for `COMBAT_CONFIRM_FRAMES` consecutive frames
+           (or immediately on an active `is_my_turn` frame with both camps present).
+        2) Once confirmed, un-graced combat counts govern settlement cleanly without 3.5s grace drag:
+           - `total_units == 0` sustained for `MATCH_END_TOTAL_ZERO_SEC` triggers settlement;
+           - Single-camp wipe (`enemy_count == 0` or `ally_count == 0`) sustained for
+             `MATCH_END_SINGLE_CAMP_WIPE_SEC` while `not is_my_turn` triggers settlement.
         """
         if not self.battle_has_started:
+            return False, ""
+
+        eff_enemy_tracked = raw_enemy_count if tracked_enemy_alive is None else tracked_enemy_alive
+        eff_ally_tracked = raw_ally_count if tracked_ally_alive is None else tracked_ally_alive
+        both_sides_ready = (
+            raw_enemy_count >= 1
+            and raw_ally_count >= 1
+            and eff_enemy_tracked >= 1
+            and eff_ally_tracked >= 1
+        )
+
+        if not self._combat_targets_confirmed:
+            if both_sides_ready:
+                self._observed_enemy_in_battle = True
+                self._observed_ally_in_battle = True
+                if is_my_turn:
+                    self._combat_confirm_streak = self.COMBAT_CONFIRM_FRAMES
+                else:
+                    self._combat_confirm_streak += 1
+                if self._combat_confirm_streak >= self.COMBAT_CONFIRM_FRAMES:
+                    self._combat_targets_confirmed = True
+                    logger.info(
+                        "⚔️ [BattleLoop] 已確認敵我雙方戰鬥單位定位（開戰鎖存完成），啟用 YOLO 完場監測。"
+                    )
+            else:
+                self._combat_confirm_streak = 0
+            self.no_box_start_time = 0.0
+            self._single_wipe_start_time = 0.0
             return False, ""
 
         if raw_enemy_count > 0:
@@ -1862,7 +1901,12 @@ class AITacticalManager:
                     raw_enemy_count = len(raw_opp_pts)
                     raw_ally_count = len(raw_my_pts)
                     match_ended, match_end_reason = self._evaluate_yolo_match_end(
-                        raw_enemy_count, raw_ally_count, is_my_turn, current_time
+                        raw_enemy_count,
+                        raw_ally_count,
+                        is_my_turn,
+                        current_time,
+                        tracked_enemy_alive=opp_alive_count,
+                        tracked_ally_alive=my_alive_count,
                     )
                     if match_ended:
                         logger.info(

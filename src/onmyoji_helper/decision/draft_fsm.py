@@ -479,7 +479,7 @@ class DraftStateMachine:
             and has_preempt_kw
             and not has_extra_ban_combined
             and not has_queue_or_settle
-            and (is_combat_active or post_lock_elapsed >= self.POST_FIVE_PICK_BAN_GUARD_SEC)
+            and post_lock_elapsed >= self.POST_FIVE_PICK_BAN_GUARD_SEC
         ):
             is_ban_preempt = any(kw in combined_text for kw in BAN_RESET_KEYWORDS) or any(
                 kw in combined_text for kw in ("請禁", "请禁", "雙方禁", "双方禁", "對方禁中", "对方禁中")
