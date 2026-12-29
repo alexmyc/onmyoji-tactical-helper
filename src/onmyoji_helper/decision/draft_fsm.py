@@ -44,6 +44,49 @@ BAN_PHASE_BLOCK_KEYWORDS: tuple[str, ...] = (
 EXTRA_BAN_KEYWORDS: tuple[str, ...] = ("加禁", "額外禁", "额外禁")
 # Explicit multi-char Ban headers only (never bare '禁', which appears in combat debuffs like '禁療')
 BAN_RESET_KEYWORDS: tuple[str, ...] = ("禁選", "禁选", "禁用", "對方禁", "对方禁", "我方禁")
+# Explicit multi-char Ban / Pick phase headers allowed to preempt stale combat on match transition
+DRAFT_PREEMPTION_KEYWORDS: tuple[str, ...] = (
+    "禁選式神",
+    "禁选式神",
+    "對方禁選",
+    "对方禁选",
+    "對方禁中",
+    "对方禁中",
+    "我方禁選",
+    "我方禁选",
+    "請禁",
+    "请禁",
+    "雙方禁",
+    "双方禁",
+    "選擇要禁用",
+    "选择要禁用",
+    "禁選階段",
+    "禁选阶段",
+    "禁選",
+    "禁选",
+    "禁用",
+    "對方禁",
+    "对方禁",
+    "我方禁",
+    "翻牌階段",
+    "翻牌阶段",
+    "選擇出戰",
+    "选择出战",
+    "請選擇式神",
+    "请选择式神",
+    "選擇式神",
+    "选择式神",
+    "敵方選中",
+    "敌方选中",
+    "我方選中",
+    "我方选中",
+    "對方選擇",
+    "对方选择",
+    "敵方選擇",
+    "敌方选择",
+    "我方選擇",
+    "我方选择",
+)
 QUEUE_KEYWORDS: tuple[str, ...] = ("配對中", "配对中", "匹配成功")
 LOBBY_KEYWORDS: tuple[str, ...] = ("名士", "陰陽師", "阴阳师")
 SETTLE_KEYWORDS: tuple[str, ...] = ("勝利", "失敗", "胜利", "失败")
@@ -413,6 +456,41 @@ class DraftStateMachine:
         my_texts = [str(res[1]) for res in ordered_ocr_my] if ordered_ocr_my else []
         full_text_opp = "".join(opp_texts)
         full_text_my = "".join(my_texts)
+        combined_text = full_text_opp + full_text_my
+
+        # Draft-Phase Preemption Failsafe: if the previous match ended too quickly to catch settlement
+        # and a new match's Ban/Pick UI appears (even left-only ally Ban header), unconditionally
+        # preempt lingering combat (`is_combat_active=True`) and reset into the new draft immediately.
+        completed_five = bool(
+            self.has_triggered_five_picks or len(self.opp_draft) >= 5 or len(self.my_draft) >= 5
+        )
+        post_lock_elapsed = (
+            (now_ts - self.five_picks_locked_time)
+            if self.five_picks_locked_time > 0.0
+            else float("inf")
+        )
+        has_preempt_kw = any(kw in combined_text for kw in DRAFT_PREEMPTION_KEYWORDS)
+        has_extra_ban_combined = any(kw in combined_text for kw in EXTRA_BAN_KEYWORDS)
+        has_queue_or_settle = any(kw in full_text_opp for kw in QUEUE_KEYWORDS) or any(
+            kw in full_text_opp for kw in SETTLE_KEYWORDS
+        )
+        if (
+            completed_five
+            and has_preempt_kw
+            and not has_extra_ban_combined
+            and not has_queue_or_settle
+            and (is_combat_active or post_lock_elapsed >= self.POST_FIVE_PICK_BAN_GUARD_SEC)
+        ):
+            is_ban_preempt = any(kw in combined_text for kw in BAN_RESET_KEYWORDS) or any(
+                kw in combined_text for kw in ("請禁", "请禁", "雙方禁", "双方禁", "對方禁中", "对方禁中")
+            )
+            logger.warning(
+                f"🚨 [DraftFSM] 實戰期間偵測到新對局禁選/翻牌介面，無條件搶佔中止殘留戰鬥 (OCR='{combined_text[:36]}')"
+            )
+            self.reset(DraftPhase.BAN_WAITING if is_ban_preempt else DraftPhase.ACTIVE_DRAFT)
+            self.in_ban_waiting = is_ban_preempt
+            self.last_wakeup_time = now_ts
+            should_reset_battle = True
 
         # Even if only the left-side '我方禁選' banner appears on Frame 1, wake up into BAN_WAITING immediately
         if (

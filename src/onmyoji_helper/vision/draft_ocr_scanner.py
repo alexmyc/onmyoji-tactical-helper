@@ -381,7 +381,38 @@ def _normalize_matched_known_token(
         for mk in multi_char_known:
             if mk in stripped:
                 return mk
-    elif any(kw in cleaned for kw in ("禁用", "禁選", "禁选", "加禁", "已禁", "被禁")):
+    elif any(
+        kw in cleaned
+        for kw in (
+            "禁用",
+            "禁選",
+            "禁选",
+            "加禁",
+            "已禁",
+            "被禁",
+            "對方禁",
+            "对方禁",
+            "我方禁",
+            "雙方禁",
+            "双方禁",
+            "請禁",
+            "请禁",
+            "翻牌階段",
+            "翻牌阶段",
+            "選擇出戰",
+            "选择出战",
+            "請選擇式神",
+            "请选择式神",
+            "選擇式神",
+            "选择式神",
+            "對方選擇",
+            "对方选择",
+            "敵方選擇",
+            "敌方选择",
+            "我方選擇",
+            "我方选择",
+        )
+    ):
         return cleaned
     elif any(kw in cleaned for kw in ("胜利", "失败", "配对中", "匹配成功", "名士")):
         return cleaned
@@ -770,11 +801,11 @@ class DraftOcrScanner:
         conf_thresh: float,
         known_thresh: float,
         now_ts: float,
-    ) -> list[Any]:
-        """Runs lightweight downscaled settlement-screen OCR during active 5v5 combat."""
+    ) -> tuple[list[Any], list[Any]]:
+        """Runs lightweight downscaled settlement and new-draft preemption OCR during combat."""
         h_opp, w_opp = roi_opp_color.shape[:2] if roi_opp_color.ndim >= 2 else (0, 0)
         if h_opp <= 0 or w_opp <= 0:
-            return []
+            return [], []
 
         if w_opp > 640:
             scale = 640.0 / float(w_opp)
@@ -786,16 +817,39 @@ class DraftOcrScanner:
         else:
             settle_img = roi_opp_color
 
+        settle_w = int(settle_img.shape[1]) if settle_img.ndim >= 2 else 0
         ocr_settle, _ = ocr_fn(settle_img)
         raw_settle = list(ocr_settle) if ocr_settle else []
-        ocr_opp, dropped = self._filter_column_temporal(
+        confirmed, dropped = self._filter_column_temporal(
             "settle", raw_settle, conf_thresh, known_thresh, now_ts
         )
         if dropped > 0:
             logger.debug(
                 f"[DraftOcrScanner] Filtered {dropped} unverified/low-confidence settlement OCR boxes."
             )
-        return ocr_opp
+
+        ocr_opp: list[Any] = []
+        ocr_my: list[Any] = []
+        for item in confirmed:
+            txt = str(item[1] or "")
+            if any(mq in txt for mq in _WORLD_CHAT_MARQUEE_KEYWORDS):
+                continue
+            if any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS):
+                ocr_my.append(item)
+                continue
+            if (
+                any(kw in txt for kw in _GLOBAL_CONTROL_KEYWORDS)
+                or any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
+                or any(kw in txt for kw in _GENERIC_BAN_HEADER_KEYWORDS)
+            ):
+                ocr_opp.append(item)
+                continue
+            center = self._extract_box_center(item)
+            if center is not None and settle_w > 0 and (center[0] / float(settle_w)) < 0.45:
+                ocr_my.append(item)
+            else:
+                ocr_opp.append(item)
+        return ocr_opp, ocr_my
 
     @staticmethod
     def _extract_box_center(res: Any) -> tuple[float, float] | None:
@@ -1066,8 +1120,9 @@ class DraftOcrScanner:
         is_ban_mode = (not has_locked_opp_ban) or in_post_pick_ban_window
 
         if use_settle_lowres_mode:
-            # Widen settlement ROI horizontally so centered '勝利'/'失敗' banners are never bisected
-            opp_x_start, opp_x_end = int(w * 0.22), int(w * 0.99)
+            # Widen ROI across full upper strip (0.02..0.99) so left-side draft headers,
+            # centered settlement banners, and right-side Ban headers are all captured cleanly.
+            opp_x_start, opp_x_end = int(w * 0.02), int(w * 0.99)
             opp_y_end = int(h * BAN_UPPER_Y_RATIO)
             roi_settle_color = screen_color[0:opp_y_end, opp_x_start:opp_x_end]
             curr_opp_small_blur = get_downsampled_blur(
@@ -1110,10 +1165,10 @@ class DraftOcrScanner:
         )
 
         if use_settle_lowres_mode:
-            ocr_opp = self._scan_settlement_roi(
+            ocr_opp, ocr_my = self._scan_settlement_roi(
                 ocr_fn, roi_settle_color, conf_thresh, known_thresh, now_ts
             )
-            return ocr_opp, [], True
+            return ocr_opp, ocr_my, True
 
         self.prev_my_small_blur = None
         ocr_opp, ocr_my = self._scan_unified_draft_frame(

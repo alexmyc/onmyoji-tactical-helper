@@ -84,8 +84,11 @@ class AITacticalManager:
     BYPASS_MAX_DWELL_SEC: float = 2.60
     BYPASS_RESTORE_WAIT_MAX_SEC: float = 3.0
     BYPASS_PENDING_RESTORE_MAX_SEC: float = 12.0
-    BYPASS_CLICK_COOLDOWN_SEC: float = 0.35
+    BYPASS_CLICK_COOLDOWN_SEC: float = 0.85
+    BYPASS_POST_RESTORE_COOLDOWN_SEC: float = 10.0
     BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
+    MATCH_END_TOTAL_ZERO_SEC: float = 1.8
+    MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 2.5
     AUTO_MODE_MANUAL_RESTORE_WARN: str = "⚠️ 遊戲目前仍處於內建「自動」模式，請手動點擊左下角切回"
     AUTO_MODE_RESTORE_FAIL_WARN: str = "⚠️ 無法確認切回手動（遊戲可能仍在自動模式），已觸發安全降級"
 
@@ -136,6 +139,9 @@ class AITacticalManager:
         self._armed_mode: str = OperatingMode.GREEN.value
 
         self.no_box_start_time: float = 0.0
+        self._single_wipe_start_time: float = 0.0
+        self._observed_enemy_in_battle: bool = False
+        self._observed_ally_in_battle: bool = False
         self.session_start_time: float = 0.0
         self.has_calibrated_on_my_turn: bool = False
         self.is_provisional_baseline: bool = False
@@ -169,6 +175,8 @@ class AITacticalManager:
         self._bypass_pre_avatar: np.ndarray | None = None
         self._bypass_btn_norm: tuple[float, float] = AutoModeButtonDetector.DEFAULT_BUTTON_CENTER_NORM
         self._bypass_count_this_turn: int = 0
+        self._bypass_used_this_turn: bool = False
+        self._bypass_cooldown_until: float = 0.0
         self._consecutive_bypass_turns: int = 0
         self._bypass_trigger_attempts: int = 0
         self._bypass_restore_attempts: int = 0
@@ -177,7 +185,7 @@ class AITacticalManager:
         self._had_normal_attempt_this_turn: bool = False
 
     def consume_match_ended(self) -> bool:
-        """Returns True once when a battle session ended naturally via 8s no-detection timeout."""
+        """Returns True once when a battle session ended naturally via YOLO unit-wipe or no-box criteria."""
         if self._match_ended_event.is_set():
             self._match_ended_event.clear()
             return True
@@ -435,6 +443,9 @@ class AITacticalManager:
         self._last_opp_partial_reset_ts = 0.0
         self._last_my_partial_reset_ts = 0.0
         self._last_my_turn_flag = False
+        self._single_wipe_start_time = 0.0
+        self._observed_enemy_in_battle = False
+        self._observed_ally_in_battle = False
 
     def _reset_bypass_state(self, reset_consecutive: bool = True) -> None:
         """Clears Red Mode Manual->Auto->Manual bypass state cleanly."""
@@ -445,6 +456,8 @@ class AITacticalManager:
         self._bypass_restore_started_ts = 0.0
         self._bypass_pre_avatar = None
         self._bypass_count_this_turn = 0
+        self._bypass_used_this_turn = False
+        self._bypass_cooldown_until = 0.0
         self._bypass_trigger_attempts = 0
         self._bypass_restore_attempts = 0
         self._bypass_saw_hidden = False
@@ -452,6 +465,58 @@ class AITacticalManager:
         self._had_normal_attempt_this_turn = False
         if reset_consecutive:
             self._consecutive_bypass_turns = 0
+
+    def _evaluate_yolo_match_end(
+        self,
+        raw_enemy_count: int,
+        raw_ally_count: int,
+        is_my_turn: bool,
+        current_time: float,
+    ) -> tuple[bool, str]:
+        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (Option A).
+
+        Evaluates un-graced combat box counts (`raw_opp_pts`, `raw_my_pts`) so `StateParser`'s
+        3.5s occlusion grace or a lingering `_bypass_state` cannot delay match-end cleanup:
+        - `total_units == 0` sustained for `MATCH_END_TOTAL_ZERO_SEC` triggers immediate settlement;
+        - Single-camp wipe (`enemy_count == 0` or `ally_count == 0` after both camps were seen)
+          sustained for `MATCH_END_SINGLE_CAMP_WIPE_SEC` while `not is_my_turn` triggers settlement.
+        """
+        if not self.battle_has_started:
+            return False, ""
+
+        if raw_enemy_count > 0:
+            self._observed_enemy_in_battle = True
+        if raw_ally_count > 0:
+            self._observed_ally_in_battle = True
+
+        total_raw = raw_enemy_count + raw_ally_count
+        if total_raw == 0:
+            if self.no_box_start_time == 0.0:
+                self.no_box_start_time = current_time
+            elif (current_time - self.no_box_start_time) >= self.MATCH_END_TOTAL_ZERO_SEC:
+                return True, "total_units == 0"
+            if (
+                self._single_wipe_start_time > 0.0
+                and (current_time - self._single_wipe_start_time) >= self.MATCH_END_SINGLE_CAMP_WIPE_SEC
+            ):
+                return True, "total_units == 0"
+            return False, ""
+
+        self.no_box_start_time = 0.0
+        if raw_enemy_count > 0 and raw_ally_count > 0:
+            self._single_wipe_start_time = 0.0
+            return False, ""
+
+        enemy_wiped = raw_enemy_count == 0 and self._observed_enemy_in_battle
+        ally_wiped = raw_ally_count == 0 and self._observed_ally_in_battle
+        if (enemy_wiped or ally_wiped) and not is_my_turn:
+            if self._single_wipe_start_time == 0.0:
+                self._single_wipe_start_time = current_time
+            elif (current_time - self._single_wipe_start_time) >= self.MATCH_END_SINGLE_CAMP_WIPE_SEC:
+                return True, ("enemy_count == 0" if enemy_wiped else "ally_count == 0")
+        else:
+            self._single_wipe_start_time = 0.0
+        return False, ""
 
     def _is_game_possibly_in_auto_bypass(self) -> bool:
         """Returns True if Red Mode may have left the client toggle in built-in Auto mode."""
@@ -650,6 +715,7 @@ class AITacticalManager:
 
     def reset_to_blank(self, root_window: tk.Tk | None) -> None:
         """Resets battle session state, closes HUD/advice panels, and releases LLM/YOLO RAM on match end."""
+        was_in_auto_bypass = self._is_game_possibly_in_auto_bypass()
         self.stop_requested = True
         self.is_active_session = False
         self.battle_has_started = False
@@ -658,6 +724,8 @@ class AITacticalManager:
         self._reset_bypass_state()
         self.auto_executor.stop_immediately()
         self.wake_loop()
+        if was_in_auto_bypass:
+            logger.warning(f"🛑 [AutoBypass] {self.AUTO_MODE_MANUAL_RESTORE_WARN}")
 
         with self._state_lock:
             self.latest_advice_text = ""
@@ -1067,8 +1135,9 @@ class AITacticalManager:
     ) -> str:
         """Inspects bottom-left Manual/Auto button on stall and initiates Manual->Auto->Manual recovery.
 
-        Returns `"claimed"` if bypass took control (suppress skill clicks), or `"hidden"` if the
-        bottom-left button is not visible on screen (allowing normal retries/circuit-breaker).
+        Returns `"claimed"` if bypass handled the frame (including per-turn latch downgrade),
+        `"cooldown"` if post-restore hysteresis blocked toggling so normal retry/circuit-breaker runs,
+        or `"hidden"` if the bottom-left button is not visible on screen.
         """
         det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
         if det.button_center_norm is not None:
@@ -1086,9 +1155,20 @@ class AITacticalManager:
             self._handle_emergency_stop(reason_msg)
             return "claimed"
 
+        if self._bypass_used_this_turn or self._bypass_count_this_turn >= self.MAX_BYPASS_PER_TURN:
+            reason_msg = "本回合已執行自動繞過但仍停滯，禁止重複切換「自動／手動」，已安全退回黃色模式"
+            logger.warning(f"🛑 [AutoBypass] {reason_msg}")
+            self._handle_emergency_stop(reason_msg)
+            return "claimed"
+
+        if current_time < self._bypass_cooldown_until:
+            self._set_auto_status_message("⏳ [紅色全自動] 自動繞過冷卻保護中，跳過「自動／手動」切換")
+            return "cooldown"
+
         with self.models.yolo_lock:
             self._bypass_pre_avatar = self.action_bar_detector.extract_active_avatar_crop(screen_color)
 
+        self._bypass_used_this_turn = True
         self._bypass_count_this_turn += 1
         self._consecutive_bypass_turns += 1
         self._bypass_saw_hidden = False
@@ -1105,6 +1185,7 @@ class AITacticalManager:
             hwnd, bx, by, screen_w, screen_h, crop=frame_crop
         )
         if not clicked:
+            self._bypass_used_this_turn = False
             self._bypass_count_this_turn = max(0, self._bypass_count_this_turn - 1)
             self._consecutive_bypass_turns = max(0, self._consecutive_bypass_turns - 1)
             return "hidden"
@@ -1136,27 +1217,18 @@ class AITacticalManager:
                 if not is_my_turn:
                     if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
                         self._consecutive_bypass_turns = 0
+                    self._bypass_used_this_turn = False
                     self._bypass_count_this_turn = 0
                     self._had_normal_attempt_this_turn = False
                 return False
 
         if self._bypass_state == "TRIGGERING":
-            if (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC:
-                return True
             det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
             if det.button_center_norm is not None:
                 self._bypass_btn_norm = det.button_center_norm
             if det.state == AutoModeState.AUTO or det.has_auto_bar:
                 self._bypass_state = "WAITING_ADVANCE"
                 self._bypass_started_ts = current_time
-                return True
-            if det.state == AutoModeState.MANUAL and self._bypass_trigger_attempts < 2:
-                bx, by = self._bypass_btn_norm
-                self.auto_executor.click_normalized_point(
-                    hwnd, bx, by, screen_w, screen_h, crop=frame_crop
-                )
-                self._bypass_trigger_attempts += 1
-                self._bypass_last_click_ts = current_time
                 return True
             if det.state == AutoModeState.HIDDEN and not det.has_auto_bar:
                 self._bypass_saw_hidden = True
@@ -1165,11 +1237,21 @@ class AITacticalManager:
                 self._bypass_state = "RESTORING"
                 self._bypass_restore_started_ts = current_time
                 self._bypass_restore_attempts = 0
-                self._bypass_last_click_ts = 0.0
                 self._set_auto_status_message(
                     "⏳ [紅色全自動] 切換自動後進入動畫過場，待按鈕恢復後自動切回手動..."
                 )
                 return True
+            if det.state == AutoModeState.MANUAL:
+                if (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC:
+                    return True
+                if self._bypass_trigger_attempts < 2:
+                    bx, by = self._bypass_btn_norm
+                    self.auto_executor.click_normalized_point(
+                        hwnd, bx, by, screen_w, screen_h, crop=frame_crop
+                    )
+                    self._bypass_trigger_attempts += 1
+                    self._bypass_last_click_ts = current_time
+                    return True
             self._bypass_state = "IDLE"
             return False
 
@@ -1207,16 +1289,9 @@ class AITacticalManager:
                 self._bypass_state = "RESTORING"
                 self._bypass_restore_started_ts = current_time
                 self._bypass_restore_attempts = 0
-                self._bypass_last_click_ts = 0.0
             return True
 
         if self._bypass_state == "RESTORING":
-            if (
-                self._bypass_restore_attempts >= 1
-                and (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC
-            ):
-                return True
-
             det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
             if det.button_center_norm is not None:
                 self._bypass_btn_norm = det.button_center_norm
@@ -1225,10 +1300,11 @@ class AITacticalManager:
                 self._bypass_state = "IDLE"
                 self._pending_auto_restore = False
                 self.turn_detector.invalidate_skill_mode()
-                if self._bypass_turn_advanced:
-                    self.auto_executor.observe_turn_state(False)
-                    self._bypass_count_this_turn = 0
-                    self._had_normal_attempt_this_turn = False
+                self.auto_executor.observe_turn_state(False)
+                self._had_normal_attempt_this_turn = False
+                self._bypass_used_this_turn = True
+                self._bypass_count_this_turn = max(1, self._bypass_count_this_turn)
+                self._bypass_cooldown_until = current_time + self.BYPASS_POST_RESTORE_COOLDOWN_SEC
                 restore_msg = "🔄 [紅色全自動] 已透過「手動→自動→手動」繞過卡死回合，恢復助手接管"
                 logger.info(restore_msg)
                 self._set_auto_status_message(restore_msg)
@@ -1247,6 +1323,9 @@ class AITacticalManager:
                     self._set_auto_status_message(
                         "⏳ [紅色全自動] 動畫過場遮擋按鈕，待還原為手動模式..."
                     )
+                return True
+
+            if (current_time - self._bypass_last_click_ts) < self.BYPASS_CLICK_COOLDOWN_SEC:
                 return True
 
             if self._bypass_restore_attempts < 2:
@@ -1353,18 +1432,20 @@ class AITacticalManager:
             with self._state_lock:
                 self.latest_auto_action_text = wait_msg
         elif self.auto_executor.can_execute_this_turn(now=current_time):
-            if (
-                not self.sandbox_mode
-                and attempts_done == self.BYPASS_TRIGGER_ATTEMPTS
-                and self._bypass_count_this_turn < self.MAX_BYPASS_PER_TURN
-            ):
+            if not self.sandbox_mode and attempts_done == self.BYPASS_TRIGGER_ATTEMPTS:
                 outcome = self._begin_manual_to_auto_bypass(
                     hwnd, screen_color, screen_w, screen_h, frame_crop, current_time
                 )
                 if outcome == "claimed":
                     return
 
-            if not self.sandbox_mode and attempts_done == 2 and self._bypass_count_this_turn == 0:
+            if (
+                not self.sandbox_mode
+                and attempts_done == 2
+                and not self._bypass_used_this_turn
+                and self._bypass_count_this_turn == 0
+                and current_time >= self._bypass_cooldown_until
+            ):
                 det_auto = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
                 if det_auto.state == AutoModeState.AUTO or det_auto.has_auto_bar:
                     if det_auto.button_center_norm is not None:
@@ -1372,8 +1453,9 @@ class AITacticalManager:
                     self._bypass_state = "RESTORING"
                     self._bypass_restore_started_ts = current_time
                     self._bypass_restore_attempts = 0
-                    self._bypass_last_click_ts = 0.0
                     self._bypass_turn_advanced = False
+                    self._bypass_used_this_turn = True
+                    self._bypass_count_this_turn = 1
                     self._step_red_mode_auto_bypass(
                         hwnd, screen_color, screen_w, screen_h, frame_crop, is_my_turn, current_time
                     )
@@ -1777,20 +1859,25 @@ class AITacticalManager:
                             is_cancelled_fn=self._is_cancelled,
                         )
 
-                    if total_alive >= 1 or is_my_turn or self._bypass_state != "IDLE":
-                        self.no_box_start_time = 0.0
+                    raw_enemy_count = len(raw_opp_pts)
+                    raw_ally_count = len(raw_my_pts)
+                    match_ended, match_end_reason = self._evaluate_yolo_match_end(
+                        raw_enemy_count, raw_ally_count, is_my_turn, current_time
+                    )
+                    if match_ended:
+                        logger.info(
+                            f"🏁 [BattleLoop] YOLO 完場判定觸發 ({match_end_reason})，"
+                            "自動停止紅燈操作、隱藏戰術面板與 HUD 並釋放模型。"
+                        )
+                        self.reset_to_blank(root_window)
+                        break
+
+                    if (raw_enemy_count + raw_ally_count) >= 1 and self._single_wipe_start_time == 0.0:
                         self._dispatch_reasoning_and_auto_execution(
                             hwnd, screen_w, screen_h, frame.crop, screen_color, my_status, opp_status,
                             is_my_turn, plan, skill_mapping_snapshot, current_time,
                             frame_latency_ms=frame_ms,
                         )
-                    else:
-                        if self.no_box_start_time == 0.0:
-                            self.no_box_start_time = current_time
-                        elif (current_time - self.no_box_start_time) >= 8.0:
-                            logger.info("🏁 [BattleLoop] 實戰畫面已結束，自動隱藏戰術面板與 HUD。")
-                            self.reset_to_blank(root_window)
-                            break
 
                 self._schedule_combined_advice_text(root_window)
                 poll_sec = (

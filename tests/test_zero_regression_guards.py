@@ -17,26 +17,47 @@ import cv2
 import numpy as np
 import pytest
 
+import onmyoji_helper.app.battle_coordinator as battle_coord_mod
+import onmyoji_helper.app.bootstrap as bootstrap_mod
+import onmyoji_helper.automation.battle_executor as exec_mod
 import onmyoji_helper.automation.coordinate_mapper as coord_mod
+import onmyoji_helper.automation.safety_guard as safety_mod
 import onmyoji_helper.infra.capture_engine as cap_mod
 import onmyoji_helper.infra.sheets_sync_store as sync_mod
 import onmyoji_helper.infra.win32_input as win32_input_mod
+from onmyoji_helper.app.battle_coordinator import AITacticalManager
 from onmyoji_helper.app.mode_controller import ModeController
 from onmyoji_helper.automation.battle_executor import AutoBattleExecutor
 from onmyoji_helper.automation.coordinate_mapper import (
     CoordinateMapper,
     project_cropped_to_physical_client,
 )
+from onmyoji_helper.decision.battle_context import BattleContextBuilder
 from onmyoji_helper.decision.draft_engine import build_database, get_recommendation
 from onmyoji_helper.decision.draft_fsm import DraftStateMachine
 from onmyoji_helper.decision.llm_engine import TacticalEngine
 from onmyoji_helper.domain.draft_matcher import ShikigamiDraftMatcher
-from onmyoji_helper.domain.models import CropOffset, DraftPhase, LLMAdviceResult
-from onmyoji_helper.domain.public_demo_data import PUBLIC_DEMO_MULTI_SHORTS
-from onmyoji_helper.infra.capture_engine import crop_black_borders, crop_video_viewport
+from onmyoji_helper.domain.models import (
+    AutoModeDetection,
+    AutoModeState,
+    CropOffset,
+    DraftPhase,
+    LLMAdviceResult,
+)
+from onmyoji_helper.domain.public_demo_data import (
+    PUBLIC_DEMO_MULTI_SHORTS,
+    get_public_demo_bundle,
+)
+from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
+from onmyoji_helper.infra.capture_engine import (
+    CaptureFrame,
+    crop_black_borders,
+    crop_video_viewport,
+)
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
 from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 from onmyoji_helper.ui.main_window import MODE_COLORS, OnmyojiHelperUI
+from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
 from onmyoji_helper.vision.turn_detector import TurnDetector
 
 
@@ -743,3 +764,533 @@ def test_occlusion_overlay_ignore_and_light_default_youtube_crop(
     assert abs(out_bgr.shape[1] - 800) <= 20
     assert abs(out_bgr.shape[0] - 452) <= 20
     assert abs(crop_meta.x0 - 32) <= 10 and abs(crop_meta.y0 - 48) <= 10
+
+
+def test_red_mode_bypass_single_per_turn_latch_cooldown_and_click_debounce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bypass completes Manual->Auto->Manual with transition click debounce, latches single use
+    per turn + 10s post-restore cooldown, and prevents Auto<->Manual oscillation on repeated stalls."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    mgr = AITacticalManager(repository=repo)
+    mgr.context_builder = BattleContextBuilder(repo=repo)
+    monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: None)
+    monkeypatch.setattr(mgr.models, "has_active_gpu_llm", lambda: False)
+    monkeypatch.setattr(mgr.models, "run_llm_advice", lambda _p: None)
+    monkeypatch.setattr(battle_coord_mod.time, "sleep", lambda _s: None)
+
+    sim_clock = [100.0]
+    monkeypatch.setattr(battle_coord_mod.time, "time", lambda: sim_clock[0])
+    monkeypatch.setattr(safety_mod.time, "time", lambda: sim_clock[0])
+    monkeypatch.setattr(exec_mod.time, "time", lambda: sim_clock[0])
+    monkeypatch.setattr(exec_mod.time, "sleep", lambda _s: None)
+
+    clicks: list[tuple[str, int, int]] = []
+
+    def _record_click(act: str, x: int, y: int) -> bool:
+        clicks.append((act, x, y))
+        return True
+
+    mgr.auto_executor = AutoBattleExecutor(
+        min_turn_cooldown=0.0,
+        retry_cooldown_range=None,
+        reaction_delay_range=(0.0, 0.0),
+        inter_click_delay_range=(0.0, 0.0),
+        target_jitter_px=0.0,
+        skill_jitter_px=0.0,
+        input_backend=_record_click,
+        foreground_checker=lambda _h: True,
+        client_to_screen_fn=lambda _h, ix, iy, iw, ih: (ix, iy, (0, 0, iw, ih)),
+        key_checker=lambda _vk: False,
+        uipi_checker=lambda _h: False,
+    )
+
+    auto_state = [AutoModeState.MANUAL]
+
+    def _fake_detect(_img: np.ndarray, check_auto_bar: bool = True) -> AutoModeDetection:
+        st = auto_state[0]
+        return AutoModeDetection(
+            state=st,
+            button_center_norm=(0.05, 0.92),
+            has_auto_bar=(st == AutoModeState.AUTO),
+            confidence=0.95,
+        )
+
+    monkeypatch.setattr(mgr.auto_mode_detector, "detect", _fake_detect)
+
+    ctrl = ModeController(mgr)
+    ctrl.current_mode = "red"
+    mgr.enable_mode("red", has_locked_draft=True)
+    mgr.is_active_session = True
+    mgr.auto_battle_enabled = True
+    mgr._decision_ready_ts = 90.0
+
+    w, h = 1280, 720
+    frame = np.full((h, w, 3), 25, dtype=np.uint8)
+    crop = CropOffset(0, 0, w, h)
+    my_s = {"Slot 1": {"name": "離", "alive": True, "pos": (320, 480)}}
+    opp_s = {"Slot 1": {"name": "玲", "alive": True, "pos": (840, 260)}}
+    skill_map: dict[str, str | None] = {"s1": "slot_2", "s2": "slot_3", "s3": "slot_4", "s4": None}
+    plan = battle_coord_mod._TurnActionPlan(
+        payload=mgr.context_builder.build_payload(
+            my_s, opp_s, is_my_turn=True, skill_states={"s1": True, "s2": False, "s3": True, "s4": False}
+        ),
+        skill_states={"s1": True, "s2": False, "s3": True, "s4": False},
+        turn_key=(True, "Slot 1"),
+        active_shiki="離",
+        chosen_skill="S3",
+        skill_scope="敵方單體",
+        rec_slot="Slot 1",
+        rec_name="玲",
+        target_is_enemy=True,
+    )
+
+    # 1. Trigger bypass at attempts == 3 (click #1 toggles Manual -> Auto)
+    for _ in range(3):
+        mgr.auto_executor.safety.mark_action_executed(now=sim_clock[0])
+    sim_clock[0] = 100.05
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert mgr._bypass_state == "TRIGGERING"
+    assert mgr._bypass_used_this_turn is True
+    assert len(clicks) == 1
+
+    # Animation transition inside click debounce (< 0.85s) must NOT emit a second TRIGGERING click
+    sim_clock[0] = 100.35
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert mgr._bypass_state == "TRIGGERING"
+    assert len(clicks) == 1
+
+    # Cutscene HIDDEN carries TRIGGERING -> RESTORING while preserving TRIGGERING click debounce
+    auto_state[0] = AutoModeState.HIDDEN
+    sim_clock[0] = 100.45
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert mgr._bypass_state == "RESTORING"
+
+    # Early AUTO reappearance at 100.65 (0.60s after click #1) is debounced; emits restore at 100.95
+    auto_state[0] = AutoModeState.AUTO
+    sim_clock[0] = 100.65
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert len(clicks) == 1
+
+    sim_clock[0] = 100.95
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert len(clicks) == 2
+
+    # RESTORING -> MANUAL clears turn attempt counter to 0 while latching per-turn use & 10s cooldown
+    auto_state[0] = AutoModeState.MANUAL
+    sim_clock[0] = 101.05
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert mgr._bypass_state == "IDLE"
+    assert mgr.auto_executor.attempts_in_current_turn == 0
+    assert mgr._bypass_used_this_turn is True
+    assert mgr._bypass_count_this_turn == 1
+    assert mgr._bypass_cooldown_until == pytest.approx(101.05 + mgr.BYPASS_POST_RESTORE_COOLDOWN_SEC)
+
+    # 2. Same turn remains stalled: neither attempts == 2 nor attempts == 3 may toggle Auto/Manual again!
+    toggle_clicks_before = len(clicks)
+    for dt in (101.25, 101.45, 101.65, 101.85):
+        sim_clock[0] = dt
+        mgr._dispatch_reasoning_and_auto_execution(
+            101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+        )
+    bottom_left_clicks = [c for c in clicks[toggle_clicks_before:] if c[1] < 150 and c[2] > 550]
+    assert bottom_left_clicks == []
+    assert ctrl.current_mode == "yellow"
+    assert mgr.auto_battle_enabled is False
+
+    # 3. Re-arm Red Mode inside the 10s cooldown; brief off-turn flicker clears turn flag but
+    #    cooldown still blocks bottom-left re-triggering (< 111.05s)
+    ctrl.current_mode = "red"
+    mgr.auto_battle_enabled = True
+    mgr.auto_executor.reset_for_match()
+    mgr._bypass_state = "IDLE"
+    mgr._bypass_used_this_turn = False
+    mgr._bypass_count_this_turn = 0
+    mgr._consecutive_bypass_turns = 0
+    mgr._bypass_cooldown_until = 111.05
+
+    sim_clock[0] = 103.00
+    assert mgr._step_red_mode_auto_bypass(101, frame, w, h, crop, False, sim_clock[0]) is False
+    for _ in range(3):
+        mgr.auto_executor.safety.mark_action_executed(now=sim_clock[0])
+    assert mgr._begin_manual_to_auto_bypass(
+        101, frame, w, h, crop, sim_clock[0]
+    ) == "cooldown"
+    assert "冷卻保護" in mgr.latest_auto_action_text
+    sim_clock[0] = 103.50
+    clicks_pre_cd = len(clicks)
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    bl_cd_clicks = [c for c in clicks[clicks_pre_cd:] if c[1] < 150 and c[2] > 550]
+    assert bl_cd_clicks == []
+    assert mgr._bypass_state == "IDLE"
+    assert mgr.auto_executor.attempts_in_current_turn == 4
+
+    # 4. Once cooldown expires on a genuinely new turn, bypass triggers cleanly once
+    sim_clock[0] = 112.10
+    mgr._step_red_mode_auto_bypass(101, frame, w, h, crop, False, sim_clock[0])
+    mgr.auto_executor.observe_turn_state(False)
+    for _ in range(3):
+        mgr.auto_executor.safety.mark_action_executed(now=sim_clock[0])
+    sim_clock[0] = 112.50
+    mgr._dispatch_reasoning_and_auto_execution(
+        101, w, h, crop, frame, my_s, opp_s, True, plan, skill_map, sim_clock[0]
+    )
+    assert mgr._bypass_state == "TRIGGERING"
+
+
+def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authoritative raw-YOLO settlement ends battle immediately on sustained total_units==0 (1.8s)
+    or enemy/ally==0 (2.5s when off-turn) regardless of 3.5s grace, halts Red clicks, and unloads."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    mgr = AITacticalManager(repository=repo)
+
+    # 1. Pure _evaluate_yolo_match_end timing checks (Option A)
+    mgr.battle_has_started = True
+    assert mgr._evaluate_yolo_match_end(5, 5, False, 10.0) == (False, "")
+
+    # 1a. total_units == 0 requires 1.8s, even while _bypass_state is non-IDLE
+    mgr._bypass_state = "WAITING_ADVANCE"
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 11.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 12.7) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 12.85) == (True, "total_units == 0")
+
+    # 1b. Single-side enemy wipe protects 2.4s cinematic ult & resets on is_my_turn=True, confirms at 2.5s
+    mgr._reset_entry_gate_state()
+    mgr.no_box_start_time = 0.0
+    assert mgr._evaluate_yolo_match_end(5, 5, False, 20.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 21.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 23.4) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, True, 23.6) == (False, "")
+    assert mgr._single_wipe_start_time == 0.0
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 24.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 26.55) == (True, "enemy_count == 0")
+
+    # 1c. Single-side ally wipe confirms at 2.5s
+    mgr._reset_entry_gate_state()
+    mgr.no_box_start_time = 0.0
+    assert mgr._evaluate_yolo_match_end(4, 4, False, 30.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(4, 0, False, 31.0) == (False, "")
+    assert mgr._evaluate_yolo_match_end(4, 0, False, 33.55) == (True, "ally_count == 0")
+
+    # 2. Full _battle_loop integration verifying full cleanup chain before 3.5s StateParser grace expires
+    mgr2 = AITacticalManager(repository=repo)
+    mgr2.POLL_MY_TURN = 0.005
+    mgr2.POLL_OPP_TURN = 0.005
+    mgr2.POLL_ENTRY_SETTLE = 0.005
+    mgr2.MATCH_END_SINGLE_CAMP_WIPE_SEC = 0.08
+    mgr2.MATCH_END_TOTAL_ZERO_SEC = 0.06
+
+    w, h = 1280, 720
+    blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
+
+    class _Tensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def cpu(self) -> _Tensor:
+            return self
+
+        def numpy(self) -> np.ndarray:
+            return self._arr
+
+    class _Box:
+        def __init__(self, cls_id: int, cx: float, cy: float) -> None:
+            self.cls = [cls_id]
+            self.xyxy = [_Tensor(np.array([cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0], dtype=np.float32))]
+
+    class _Res:
+        def __init__(self, boxes: list[_Box]) -> None:
+            self.boxes = boxes
+
+    sim_now = [100.0]
+    enemy_wiped_phase = [False]
+
+    class _FakeCap:
+        def find_windows(self) -> list[Any]:
+            return []
+
+        def capture_frame(
+            self, hwnd: int, need_gray: bool = False, window_title: str = ""
+        ) -> CaptureFrame:
+            return CaptureFrame(
+                bgr=blank_frame,
+                gray=None,
+                hwnd=hwnd,
+                window_title=window_title,
+                crop=CropOffset(0, 0, w, h),
+            )
+
+    monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
+    monkeypatch.setattr(battle_coord_mod, "win32gui", None)
+    monkeypatch.setattr(
+        battle_coord_mod.time,
+        "time",
+        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.03) or sim_now[0]),
+    )
+
+    def _yolo_predict(_img: np.ndarray) -> list[_Res]:
+        ally_pts = [(w * r, h * 0.63) for r in (0.13, 0.315, 0.495, 0.665, 0.835)]
+        opp_pts = [] if enemy_wiped_phase[0] else [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
+        return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+
+    unload_calls: list[int | None] = []
+    destroy_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    monkeypatch.setattr(mgr2.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
+    monkeypatch.setattr(mgr2.models, "predict_yolo", _yolo_predict)
+    monkeypatch.setattr(mgr2.models, "has_active_gpu_llm", lambda: False)
+
+    def _fake_unload(expected_epoch: int | None = None) -> bool:
+        unload_calls.append(expected_epoch)
+        return True
+
+    monkeypatch.setattr(mgr2.models, "unload_all", _fake_unload)
+    monkeypatch.setattr(mgr2.presenter, "ensure_windows", lambda **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "sync_tactical_panel", lambda **_kw: None)
+    monkeypatch.setattr(mgr2.presenter, "schedule_advice_text", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        mgr2.presenter, "destroy_all", lambda _rw: destroy_calls.append("destroyed")
+    )
+    monkeypatch.setattr(
+        mgr2.auto_executor, "stop_immediately", lambda: stop_calls.append("stopped")
+    )
+
+    mgr2.battle_has_started = True
+    mgr2.has_calibrated_on_my_turn = True
+    mgr2.enable_mode("red", has_locked_draft=True)
+    mgr2.is_active_session = True
+    mgr2._bypass_state = "WAITING_ADVANCE"
+
+    call_count = [0]
+
+    def _turn_is_false(_img: np.ndarray, frame_seq: int = 0) -> bool:
+        call_count[0] += 1
+        if call_count[0] >= 2:
+            enemy_wiped_phase[0] = True
+        return False
+
+    monkeypatch.setattr(mgr2.turn_detector, "is_my_turn", _turn_is_false)
+    monkeypatch.setattr(
+        mgr2.turn_detector,
+        "detect_available_skills",
+        lambda _img, frame_seq=0: {"s1": False, "s2": False, "s3": False, "s4": False},
+    )
+
+    mgr2._battle_loop(
+        cast(Any, None),
+        ["離", "封", "葛", "SP06", "連"],
+        ["玲", "SP桃", "葛", "酒吞", "季"],
+        preferred_hwnd=1234,
+        from_five_picks_lock=True,
+    )
+
+    assert unload_calls
+    assert "destroyed" in destroy_calls
+    assert "stopped" in stop_calls
+    assert mgr2.consume_match_ended() is True
+    assert mgr2.parser.is_opp_baseline_set is False
+    assert mgr2.action_bar_detector.has_locked_templates is False
+
+
+def test_draft_phase_preemption_aborts_stale_combat_and_captures_next_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ban/Pick preemption resets active combat FSM unconditionally when a new draft appears,
+    widens in-battle ROI scanning to capture left-side cues without ally bleed, and unloads."""
+    assert bootstrap_mod.INTERVAL_IN_BATTLE_MODE == 2.0
+
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    sorted_dict = sorted(dict_map.items(), key=lambda x: len(x[0]), reverse=True)
+
+    def _tok(*texts: str) -> list[Any]:
+        return [([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], t, 0.96) for t in texts]
+
+    fsm = DraftStateMachine()
+    fsm.step(_tok("禁選封陽君"), [], sorted_dict, my_ban="禪", now=10.0, multi_char_shorts=multi_shorts)
+    picks_opp = ["不知火", "龍吟鈴鹿御前", "須佐之男", "大夜摩天閻魔", "天照"]
+    picks_my = ["須佐之男", "不知火", "荒骷髏", "帝釋天", "一目連"]
+    for idx in range(5):
+        fsm.step(
+            _tok(*picks_opp[: idx + 1]),
+            _tok(*picks_my[: idx + 1]),
+            sorted_dict,
+            my_ban="禪",
+            now=12.0 + idx,
+            multi_char_shorts=multi_shorts,
+        )
+    assert fsm.has_triggered_five_picks is True
+
+    # Combat debuffs while active still never reset
+    debuff_snap, _ = fsm.step(
+        _tok("名士 禁療 禁錮"),
+        [],
+        sorted_dict,
+        my_ban="禪",
+        now=45.0,
+        is_combat_active=True,
+        multi_char_shorts=multi_shorts,
+    )
+    assert debuff_snap.should_reset_battle is False
+    assert debuff_snap.phase == DraftPhase.IN_BATTLE
+
+    # Previous match ended silently -> is_combat_active stays True while new Match 2 Ban banner appears!
+    preempt_snap, _ = fsm.step(
+        _tok("禁選式神"),
+        _tok("我方禁選"),
+        sorted_dict,
+        my_ban="禪",
+        now=50.0,
+        is_combat_active=True,
+        multi_char_shorts=multi_shorts,
+    )
+    assert preempt_snap.should_reset_battle is True
+    assert preempt_snap.phase == DraftPhase.BAN_WAITING
+    assert preempt_snap.opp_ban is None
+    assert preempt_snap.opp_draft == []
+    assert preempt_snap.my_draft == []
+
+    # Same-frame preemption + Opening Ban reveal locks Match 2's Ban cleanly while wiping Match 1
+    fsm_reveal = DraftStateMachine()
+    fsm_reveal.step(_tok("禁選封陽君"), [], sorted_dict, my_ban="禪", now=10.0, multi_char_shorts=multi_shorts)
+    for idx in range(5):
+        fsm_reveal.step(
+            _tok(*picks_opp[: idx + 1]),
+            _tok(*picks_my[: idx + 1]),
+            sorted_dict,
+            my_ban="禪",
+            now=12.0 + idx,
+            multi_char_shorts=multi_shorts,
+        )
+    reveal_snap, _ = fsm_reveal.step(
+        _tok("禁選不知火"),
+        _tok("我方禁選"),
+        sorted_dict,
+        my_ban="禪",
+        now=52.0,
+        is_combat_active=True,
+        multi_char_shorts=multi_shorts,
+    )
+    assert reveal_snap.should_reset_battle is True
+    assert reveal_snap.opp_ban == "離"
+    assert reveal_snap.phase == DraftPhase.ACTIVE_DRAFT
+    assert reveal_snap.opp_draft == []
+    assert reveal_snap.my_draft == []
+
+    # Left-only Ban header preempts too even with empty opp column
+    fsm2 = DraftStateMachine()
+    fsm2.step(_tok("禁選封陽君"), [], sorted_dict, my_ban="禪", now=10.0, multi_char_shorts=multi_shorts)
+    for idx in range(5):
+        fsm2.step(
+            _tok(*picks_opp[: idx + 1]),
+            _tok(*picks_my[: idx + 1]),
+            sorted_dict,
+            my_ban="禪",
+            now=12.0 + idx,
+            multi_char_shorts=multi_shorts,
+        )
+    left_only_preempt, _ = fsm2.step(
+        [],
+        _tok("我方禁選"),
+        sorted_dict,
+        my_ban="禪",
+        now=55.0,
+        is_combat_active=True,
+        multi_char_shorts=multi_shorts,
+    )
+    assert left_only_preempt.should_reset_battle is True
+    assert left_only_preempt.phase == DraftPhase.BAN_WAITING
+
+    # Post-5-pick Extra Ban (< 25s when not in combat) still does NOT false-reset
+    fsm3 = DraftStateMachine()
+    fsm3.step(_tok("禁選封陽君"), [], sorted_dict, my_ban="禪", now=10.0, multi_char_shorts=multi_shorts)
+    for idx in range(5):
+        fsm3.step(
+            _tok(*picks_opp[: idx + 1]),
+            _tok(*picks_my[: idx + 1]),
+            sorted_dict,
+            my_ban="禪",
+            now=12.0 + idx,
+            multi_char_shorts=multi_shorts,
+        )
+    extra_ban_snap, _ = fsm3.step(
+        _tok("對方加禁", "荒骷髏", *picks_opp),
+        _tok(*picks_my),
+        sorted_dict,
+        my_ban="禪",
+        now=20.0,
+        is_combat_active=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert extra_ban_snap.should_reset_battle is False
+    assert extra_ban_snap.opp_ban == "封+骷"
+
+    # DraftOcrScanner widened low-res ROI captures left-side ally Ban header into ocr_my and centered settlement into ocr_opp
+    def _mock_roi_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        ih, iw = img.shape[:2]
+        return (
+            [
+                ([[iw * 0.04, 15.0], [iw * 0.16, 15.0], [iw * 0.16, 40.0], [iw * 0.04, 40.0]], "我方禁選", 0.96),
+                ([[iw * 0.10, 60.0], [iw * 0.22, 60.0], [iw * 0.22, 85.0], [iw * 0.10, 85.0]], "不知火", 0.96),
+                ([[iw * 0.35, 80.0], [iw * 0.45, 80.0], [iw * 0.45, 110.0], [iw * 0.35, 110.0]], "勝利", 0.96),
+                ([[iw * 0.75, 20.0], [iw * 0.88, 20.0], [iw * 0.88, 45.0], [iw * 0.75, 45.0]], "對方禁選", 0.96),
+            ],
+            None,
+        )
+
+    scanner = DraftOcrScanner(ocr_callable=_mock_roi_ocr, known_tokens=repo.known_ocr_tokens)
+    dummy_frame = np.full((720, 1280, 3), 30, dtype=np.uint8)
+    scanner.scan_draft_rois(dummy_frame, None, True, True, True, now=1.0)
+    opp_res, my_res, ran = scanner.scan_draft_rois(dummy_frame, None, True, True, True, now=40.0)
+    assert ran is True
+    assert any("勝利" in str(r[1]) for r in opp_res)
+    assert any("對方禁選" in str(r[1]) for r in opp_res)
+    assert any("我方禁選" in str(r[1]) for r in my_res)
+    assert all("不知火" not in str(r[1]) for r in opp_res)
+
+    # Preemption resets stale combat coordinator: stops Red Mode, destroys HUD, calls unload_all()
+    mgr = AITacticalManager(repository=repo)
+    unload_epochs: list[int | None] = []
+    destroy_events: list[str] = []
+    stop_events: list[str] = []
+
+    def _record_unload(expected_epoch: int | None = None) -> bool:
+        unload_epochs.append(expected_epoch)
+        return True
+
+    monkeypatch.setattr(mgr.models, "unload_all", _record_unload)
+    monkeypatch.setattr(mgr.presenter, "destroy_all", lambda _rw: destroy_events.append("hud_destroyed"))
+    monkeypatch.setattr(mgr.auto_executor, "stop_immediately", lambda: stop_events.append("red_halted"))
+
+    mgr.is_active_session = True
+    mgr.battle_has_started = True
+    mgr.enable_mode("red", has_locked_draft=True)
+    mgr.reset_for_next_match()
+    assert unload_epochs
+    assert "hud_destroyed" in destroy_events
+    assert "red_halted" in stop_events

@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 INTERVAL_SLEEP_MODE: float = 1.2
 INTERVAL_BAN_WAIT: float = 0.5
 INTERVAL_ACTIVE_MODE: float = 0.7
-INTERVAL_IN_BATTLE_MODE: float = 4.5
+INTERVAL_IN_BATTLE_MODE: float = 2.0
 
 
 def _process_ui_queue(
@@ -211,6 +211,7 @@ def _draft_ocr_worker(
             )
 
             if snapshot.should_reset_battle:
+                scanner.reset_motion_cache()
                 mode_controller.clear_draft_data()
                 tactical_mgr.reset_for_next_match()
                 last_synced_draft = ((), ())
