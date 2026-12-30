@@ -50,46 +50,56 @@ DRAFT_PREEMPTION_KEYWORDS: tuple[str, ...] = (
     "禁选式神",
     "對方禁選",
     "对方禁选",
+    "敵方禁選",
+    "敌方禁选",
+    "對手禁選",
+    "对手禁选",
     "對方禁中",
     "对方禁中",
+    "敵方禁中",
+    "敌方禁中",
     "我方禁選",
     "我方禁选",
-    "請禁",
-    "请禁",
-    "雙方禁",
-    "双方禁",
+    "雙方禁選",
+    "双方禁选",
+    "請選擇禁",
+    "请选择禁",
     "選擇要禁用",
     "选择要禁用",
     "禁選階段",
     "禁选阶段",
-    "禁選",
-    "禁选",
-    "禁用",
-    "對方禁",
-    "对方禁",
-    "我方禁",
     "翻牌階段",
     "翻牌阶段",
     "選擇出戰",
     "选择出战",
-    "請選擇式神",
-    "请选择式神",
-    "選擇式神",
-    "选择式神",
-    "敵方選中",
-    "敌方选中",
-    "我方選中",
-    "我方选中",
-    "對方選擇",
-    "对方选择",
-    "敵方選擇",
-    "敌方选择",
-    "我方選擇",
-    "我方选择",
+    "請選擇出戰",
+    "请选择出战",
 )
 QUEUE_KEYWORDS: tuple[str, ...] = ("配對中", "配对中", "匹配成功")
 LOBBY_KEYWORDS: tuple[str, ...] = ("名士", "陰陽師", "阴阳师")
 SETTLE_KEYWORDS: tuple[str, ...] = ("勝利", "失敗", "胜利", "失败")
+
+
+def has_combat_reset_candidate(ocr_opp: Sequence[Any], ocr_my: Sequence[Any]) -> bool:
+    """Returns True if combat OCR tokens contain a candidate draft-preemption, settlement, or queue keyword."""
+    opp_text = "".join(
+        str(item[1])
+        for item in ocr_opp
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1] is not None
+    )
+    my_text = "".join(
+        str(item[1])
+        for item in ocr_my
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1] is not None
+    )
+    combined = opp_text + my_text
+    if not combined:
+        return False
+    return (
+        any(kw in combined for kw in DRAFT_PREEMPTION_KEYWORDS)
+        or any(kw in opp_text for kw in SETTLE_KEYWORDS)
+        or any(kw in opp_text for kw in QUEUE_KEYWORDS)
+    )
 
 
 class DraftStateMachine:
@@ -101,6 +111,31 @@ class DraftStateMachine:
     POST_FIVE_PICK_BAN_GUARD_SEC: float = 25.0
     POST_PICK_EXTRA_BAN_WINDOW_SEC: float = 25.0
     PICK_UPGRADE_WINDOW_SEC: float = 3.5
+    PREEMPTION_MIN_CONFIDENCE: float = 0.72
+    COMBAT_SETTLE_MIN_CONFIDENCE: float = 0.70
+
+    @staticmethod
+    def _has_confident_keyword(
+        ocr_items: Sequence[Any],
+        keywords: Sequence[str],
+        min_conf: float,
+    ) -> bool:
+        """Returns True if any OCR token matching `keywords` meets `min_conf`."""
+        for item in ocr_items:
+            if not isinstance(item, (list, tuple)) or len(item) < 2 or item[1] is None:
+                continue
+            txt = str(item[1])
+            if not any(kw in txt for kw in keywords):
+                continue
+            score = 1.0
+            if len(item) >= 3 and item[2] is not None:
+                try:
+                    score = float(item[2])
+                except (TypeError, ValueError):
+                    score = 0.0
+            if score >= min_conf:
+                return True
+        return False
 
     def __init__(self) -> None:
         """Initializes an empty draft state machine in `SLEEP` phase."""
@@ -442,6 +477,7 @@ class DraftStateMachine:
         now: float | None = None,
         is_combat_active: bool = False,
         multi_char_shorts: Iterable[str] | None = None,
+        combat_control_visible: bool = False,
     ) -> tuple[DraftSnapshot, bool]:
         """Advances the draft FSM given OCR token results from opponent and ally columns."""
         now_ts = time.time() if now is None else float(now)
@@ -469,20 +505,62 @@ class DraftStateMachine:
             if self.five_picks_locked_time > 0.0
             else float("inf")
         )
-        has_preempt_kw = any(kw in combined_text for kw in DRAFT_PREEMPTION_KEYWORDS)
-        has_extra_ban_combined = any(kw in combined_text for kw in EXTRA_BAN_KEYWORDS)
-        has_queue_or_settle = any(kw in full_text_opp for kw in QUEUE_KEYWORDS) or any(
-            kw in full_text_opp for kw in SETTLE_KEYWORDS
+        combat_reset_vetoed = bool(is_combat_active and combat_control_visible)
+        has_confident_queue = (
+            not combat_reset_vetoed
+            and (
+                self._has_confident_keyword(
+                    ordered_ocr_opp, QUEUE_KEYWORDS, self.COMBAT_SETTLE_MIN_CONFIDENCE
+                )
+                if is_combat_active
+                else any(kw in full_text_opp for kw in QUEUE_KEYWORDS)
+            )
         )
+        has_confident_settle = (
+            not combat_reset_vetoed
+            and (
+                self._has_confident_keyword(
+                    ordered_ocr_opp, SETTLE_KEYWORDS, self.COMBAT_SETTLE_MIN_CONFIDENCE
+                )
+                if is_combat_active
+                else any(kw in full_text_opp for kw in SETTLE_KEYWORDS)
+            )
+        )
+        has_preempt_kw = (
+            self._has_confident_keyword(
+                list(ordered_ocr_opp) + list(ordered_ocr_my),
+                DRAFT_PREEMPTION_KEYWORDS,
+                self.PREEMPTION_MIN_CONFIDENCE,
+            )
+            if is_combat_active
+            else any(kw in combined_text for kw in DRAFT_PREEMPTION_KEYWORDS)
+        )
+        has_extra_ban_combined = any(kw in combined_text for kw in EXTRA_BAN_KEYWORDS)
+        has_queue_or_settle = has_confident_queue or has_confident_settle
         if (
             completed_five
+            and not combat_reset_vetoed
             and has_preempt_kw
             and not has_extra_ban_combined
             and not has_queue_or_settle
             and post_lock_elapsed >= self.POST_FIVE_PICK_BAN_GUARD_SEC
         ):
             is_ban_preempt = any(kw in combined_text for kw in BAN_RESET_KEYWORDS) or any(
-                kw in combined_text for kw in ("請禁", "请禁", "雙方禁", "双方禁", "對方禁中", "对方禁中")
+                kw in combined_text
+                for kw in (
+                    "請禁",
+                    "请禁",
+                    "雙方禁",
+                    "双方禁",
+                    "對方禁中",
+                    "对方禁中",
+                    "敵方禁中",
+                    "敌方禁中",
+                    "請選擇禁",
+                    "请选择禁",
+                    "選擇要禁用",
+                    "选择要禁用",
+                )
             )
             logger.warning(
                 f"🚨 [DraftFSM] 實戰期間偵測到新對局禁選/翻牌介面，無條件搶佔中止殘留戰鬥 (OCR='{combined_text[:36]}')"
@@ -509,7 +587,7 @@ class DraftStateMachine:
             has_explicit_ban_reset = any(kw in full_text_opp for kw in BAN_RESET_KEYWORDS)
 
             # 1. Explicit queue / rematch screens: reset any leftover partial/full draft
-            if any(kw in full_text_opp for kw in QUEUE_KEYWORDS):
+            if has_confident_queue:
                 self.last_wakeup_time = now_ts
                 had_state = bool(
                     self.remembered_opp_ban
@@ -531,7 +609,7 @@ class DraftStateMachine:
                         self.in_ban_waiting = True
 
             # 2. Settlement screen (victory / defeat / early surrender)
-            elif any(kw in full_text_opp for kw in SETTLE_KEYWORDS):
+            elif has_confident_settle:
                 had_state = bool(
                     self.remembered_opp_ban
                     or self.opp_draft

@@ -34,7 +34,7 @@ from onmyoji_helper.automation.coordinate_mapper import (
 )
 from onmyoji_helper.decision.battle_context import BattleContextBuilder
 from onmyoji_helper.decision.draft_engine import build_database, get_recommendation
-from onmyoji_helper.decision.draft_fsm import DraftStateMachine
+from onmyoji_helper.decision.draft_fsm import DraftStateMachine, has_combat_reset_candidate
 from onmyoji_helper.decision.llm_engine import TacticalEngine
 from onmyoji_helper.domain.draft_matcher import ShikigamiDraftMatcher
 from onmyoji_helper.domain.models import (
@@ -57,7 +57,10 @@ from onmyoji_helper.infra.capture_engine import (
 from onmyoji_helper.infra.model_lifecycle import ModelLifecycleManager
 from onmyoji_helper.ui.hud_overlay import BattleOverlayUI
 from onmyoji_helper.ui.main_window import MODE_COLORS, OnmyojiHelperUI
-from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
+from onmyoji_helper.vision.draft_ocr_scanner import (
+    DraftOcrScanner,
+    _normalize_matched_known_token,
+)
 from onmyoji_helper.vision.turn_detector import TurnDetector
 
 
@@ -973,30 +976,30 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     assert mgr._evaluate_yolo_match_end(5, 5, False, 10.2) == (False, "")
     assert mgr._combat_targets_confirmed is True
 
-    # 1a. total_units == 0 requires 1.8s, even while _bypass_state is non-IDLE
+    # 1a. total_units == 0 requires 3.5s when controls are visible, even while _bypass_state is non-IDLE
     mgr._bypass_state = "WAITING_ADVANCE"
-    assert mgr._evaluate_yolo_match_end(0, 0, False, 11.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 0, False, 12.7) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 0, False, 12.85) == (True, "total_units == 0")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 11.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 14.4, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 14.55, auto_mode_state=AutoModeState.MANUAL) == (True, "total_units == 0")
 
-    # 1b. Single-side enemy wipe protects 2.4s cinematic ult & resets on is_my_turn=True, confirms at 2.5s
+    # 1b. Single-side enemy wipe protects 3.4s cinematic ult & resets on is_my_turn=True, confirms at 3.5s
     mgr._reset_entry_gate_state()
     mgr.no_box_start_time = 0.0
     assert mgr._evaluate_yolo_match_end(5, 5, True, 20.0) == (False, "")
     assert mgr._combat_targets_confirmed is True
-    assert mgr._evaluate_yolo_match_end(0, 5, False, 21.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 5, False, 23.4) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 5, True, 23.6) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 21.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 24.4, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, True, 24.6, auto_mode_state=AutoModeState.MANUAL) == (False, "")
     assert mgr._single_wipe_start_time == 0.0
-    assert mgr._evaluate_yolo_match_end(0, 5, False, 24.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 5, False, 26.55) == (True, "enemy_count == 0")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 25.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 5, False, 28.55, auto_mode_state=AutoModeState.MANUAL) == (True, "enemy_count == 0")
 
-    # 1c. Single-side ally wipe confirms at 2.5s
+    # 1c. Single-side ally wipe confirms at 3.5s
     mgr._reset_entry_gate_state()
     mgr.no_box_start_time = 0.0
     assert mgr._evaluate_yolo_match_end(4, 4, True, 30.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(4, 0, False, 31.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(4, 0, False, 33.55) == (True, "ally_count == 0")
+    assert mgr._evaluate_yolo_match_end(4, 0, False, 31.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(4, 0, False, 34.55, auto_mode_state=AutoModeState.MANUAL) == (True, "ally_count == 0")
 
     # 2. Full _battle_loop integration verifying full cleanup chain before 3.5s StateParser grace expires
     mgr2 = AITacticalManager(repository=repo)
@@ -1005,6 +1008,16 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
     mgr2.POLL_ENTRY_SETTLE = 0.005
     mgr2.MATCH_END_SINGLE_CAMP_WIPE_SEC = 0.08
     mgr2.MATCH_END_TOTAL_ZERO_SEC = 0.06
+    monkeypatch.setattr(
+        mgr2.auto_mode_detector,
+        "detect",
+        lambda _img, check_auto_bar=True: AutoModeDetection(
+            state=AutoModeState.MANUAL,
+            button_center_norm=(0.05, 0.92),
+            has_auto_bar=False,
+            confidence=0.95,
+        ),
+    )
 
     w, h = 1280, 720
     blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
@@ -1348,17 +1361,19 @@ def test_prebattle_onmyoji_select_zero_targets_never_triggers_premature_reset(
     assert mgr._evaluate_yolo_match_end(5, 5, False, 21.2, tracked_enemy_alive=5, tracked_ally_alive=5) == (False, "")
     assert mgr._combat_targets_confirmed is True
 
-    # Once confirmed, 1.8s total==0 cleanly triggers MATCH_ENDED
-    assert mgr._evaluate_yolo_match_end(0, 0, False, 22.0) == (False, "")
-    assert mgr._evaluate_yolo_match_end(0, 0, False, 23.9) == (True, "total_units == 0")
+    # Once confirmed, visible MANUAL + 3.5s total==0 cleanly triggers MATCH_ENDED
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 22.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 25.4, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr._evaluate_yolo_match_end(0, 0, False, 25.55, auto_mode_state=AutoModeState.MANUAL) == (True, "total_units == 0")
 
-    # 2. Full _battle_loop verification: Choose-Onmyoji >4s keeps advice/draft intact, real battle -> wipe resets!
+    # 2. Full _battle_loop verification: Choose-Onmyoji >4s keeps advice/draft intact, real battle -> hidden failsafe wipe resets!
     mgr2 = AITacticalManager(repository=repo)
     mgr2.POLL_MY_TURN = 0.005
     mgr2.POLL_OPP_TURN = 0.005
     mgr2.POLL_ENTRY_SETTLE = 0.005
-    mgr2.MATCH_END_TOTAL_ZERO_SEC = 1.8
-    mgr2.MATCH_END_SINGLE_CAMP_WIPE_SEC = 2.5
+    mgr2.MATCH_END_TOTAL_ZERO_SEC = 3.5
+    mgr2.MATCH_END_SINGLE_CAMP_WIPE_SEC = 3.5
+    mgr2.MATCH_END_HIDDEN_ZERO_SEC = 6.5
 
     w, h = 1280, 720
     blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
@@ -1488,3 +1503,523 @@ def test_prebattle_onmyoji_select_zero_targets_never_triggers_premature_reset(
     assert unload_calls
     assert "destroyed" in destroy_calls
     assert mgr2.consume_match_ended() is True
+
+
+def test_yellow_mode_transformation_cutscene_preserves_advice_and_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In Yellow Mode, a 4.2s transformation/ultimate cutscene (AutoModeState.HIDDEN with 0 or
+    single-camp zoomed YOLO detections) preserves LLM tactical advice and draft state cleanly."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    mgr = AITacticalManager(repository=repo)
+    mgr.POLL_MY_TURN = 0.005
+    mgr.POLL_OPP_TURN = 0.005
+    mgr.POLL_ENTRY_SETTLE = 0.005
+
+    w, h = 1280, 720
+    blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
+
+    class _Tensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def cpu(self) -> _Tensor:
+            return self
+
+        def numpy(self) -> np.ndarray:
+            return self._arr
+
+    class _Box:
+        def __init__(self, cls_id: int, cx: float, cy: float) -> None:
+            self.cls = [cls_id]
+            self.xyxy = [_Tensor(np.array([cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0], dtype=np.float32))]
+
+    class _Res:
+        def __init__(self, boxes: list[_Box]) -> None:
+            self.boxes = boxes
+
+    class _FakeCap:
+        def find_windows(self) -> list[Any]:
+            return []
+
+        def capture_frame(
+            self, hwnd: int, need_gray: bool = False, window_title: str = ""
+        ) -> CaptureFrame:
+            return CaptureFrame(
+                bgr=blank_frame,
+                gray=None,
+                hwnd=hwnd,
+                window_title=window_title,
+                crop=CropOffset(0, 0, w, h),
+            )
+
+    step_idx = [0]
+    sim_now = [300.0]
+    auto_state = [AutoModeState.MANUAL]
+    unload_calls: list[int | None] = []
+    destroy_calls: list[str] = []
+    scheduled_advices: list[str] = []
+    post_cutscene_state: list[tuple[bool, str, list[str], list[str]]] = []
+
+    def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        step = step_idx[0]
+        step_idx[0] += 1
+        opp_pts = [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
+        ally_pts = [(w * r, h * 0.63) for r in (0.13, 0.315, 0.495, 0.665, 0.835)]
+
+        if step in (0, 1):
+            # Confirmed live combat
+            auto_state[0] = AutoModeState.MANUAL
+            return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+        if step == 2:
+            # Capture pre-cutscene LLM advice right as transformation starts
+            mgr.latest_advice_text = "Keep S3 pressure on Enemy Slot 1 after transformation."
+            auto_state[0] = AutoModeState.HIDDEN
+            return [_Res([])]
+        if step in (3, 4, 5, 6):
+            # 0.7s * 6 = 4.2s cutscene HIDDEN (> old 1.8s / 2.5s thresholds, mixed 0 units & close-up 1 ally)
+            auto_state[0] = AutoModeState.HIDDEN
+            return [_Res([_Box(1, w * 0.495, h * 0.63)])] if step == 4 else [_Res([])]
+        if step in (7, 8):
+            # Transformation ends -> controls visible again & both camps reappear
+            auto_state[0] = AutoModeState.MANUAL
+            return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+
+        post_cutscene_state.append(
+            (
+                mgr._combat_targets_confirmed,
+                mgr.latest_advice_text,
+                list(mgr.my_draft_live),
+                list(mgr.opp_draft_live),
+            )
+        )
+        mgr.stop_requested = True
+        return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+
+    monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
+    monkeypatch.setattr(battle_coord_mod, "win32gui", None)
+    monkeypatch.setattr(
+        battle_coord_mod.time,
+        "time",
+        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.7) or sim_now[0]),
+    )
+    monkeypatch.setattr(mgr.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
+    monkeypatch.setattr(mgr.models, "predict_yolo", _yolo_scripted)
+    monkeypatch.setattr(mgr.models, "has_active_gpu_llm", lambda: False)
+    monkeypatch.setattr(
+        mgr.models,
+        "run_llm_advice",
+        lambda _p: LLMAdviceResult(advice="Keep S3 pressure on Enemy Slot 1 after transformation.", mode="Rule"),
+    )
+    def _rec_unload_y(expected_epoch: int | None = None) -> bool:
+        unload_calls.append(expected_epoch)
+        return True
+
+    monkeypatch.setattr(mgr.models, "unload_all", _rec_unload_y)
+    monkeypatch.setattr(mgr.presenter, "ensure_windows", lambda **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "sync_tactical_panel", lambda **_kw: None)
+    monkeypatch.setattr(
+        mgr.presenter,
+        "schedule_advice_text",
+        lambda _rw, txt, _fn: scheduled_advices.append(str(txt)),
+    )
+    monkeypatch.setattr(mgr.presenter, "schedule_overlay_frame", lambda **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "destroy_all", lambda _rw: destroy_calls.append("destroyed"))
+    monkeypatch.setattr(
+        mgr.auto_mode_detector,
+        "detect",
+        lambda _img, check_auto_bar=True: AutoModeDetection(
+            state=auto_state[0],
+            button_center_norm=(0.05, 0.92),
+            has_auto_bar=False,
+            confidence=0.95,
+        ),
+    )
+    monkeypatch.setattr(mgr.turn_detector, "is_my_turn", lambda _img, frame_seq=0: step_idx[0] == 1)
+    monkeypatch.setattr(
+        mgr.turn_detector,
+        "detect_available_skills",
+        lambda _img, frame_seq=0: (
+            {"s1": True, "s2": True, "s3": True, "s4": False}
+            if step_idx[0] == 1
+            else {"s1": False, "s2": False, "s3": False, "s4": False}
+        ),
+    )
+
+    mgr.battle_has_started = True
+    mgr.enable_mode("yellow", has_locked_draft=True)
+    mgr.is_active_session = True
+
+    mgr._battle_loop(
+        cast(Any, None),
+        ["離", "封", "葛", "SP06", "連"],
+        ["玲", "SP桃", "葛", "酒吞", "季"],
+        preferred_hwnd=1234,
+        from_five_picks_lock=True,
+    )
+
+    assert len(post_cutscene_state) == 1
+    confirmed, advice_after, my_after, opp_after = post_cutscene_state[0]
+    assert confirmed is True
+    assert "Keep S3 pressure" in advice_after
+    assert my_after == ["離", "封", "葛", "SP06", "連"]
+    assert opp_after == ["玲", "SP桃", "葛", "酒吞", "季"]
+    assert any("Keep S3 pressure" in msg for msg in scheduled_advices)
+    assert unload_calls == []
+    assert destroy_calls == []
+    assert mgr.consume_match_ended() is False
+
+
+def test_red_mode_transformation_cutscene_immune_and_real_settlement_resets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In Red Mode, a 4.0s transformation cutscene (`HIDDEN`) or active ally VFX (`is_my_turn=True`)
+    never prematurely ends combat, while real visible wipe (>=3.5s) or 6.5s hidden timeout resets cleanly."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+
+    # 1. Red Mode survives 4.0s HIDDEN cutscene + is_my_turn=True 0-unit VFX, then resets at >=3.5s MANUAL wipe
+    mgr = AITacticalManager(repository=repo)
+    mgr.POLL_MY_TURN = 0.005
+    mgr.POLL_OPP_TURN = 0.005
+    mgr.POLL_ENTRY_SETTLE = 0.005
+
+    w, h = 1280, 720
+    blank_frame = np.full((h, w, 3), 25, dtype=np.uint8)
+
+    class _Tensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def cpu(self) -> _Tensor:
+            return self
+
+        def numpy(self) -> np.ndarray:
+            return self._arr
+
+    class _Box:
+        def __init__(self, cls_id: int, cx: float, cy: float) -> None:
+            self.cls = [cls_id]
+            self.xyxy = [_Tensor(np.array([cx - 20.0, cy - 30.0, cx + 20.0, cy + 30.0], dtype=np.float32))]
+
+    class _Res:
+        def __init__(self, boxes: list[_Box]) -> None:
+            self.boxes = boxes
+
+    class _FakeCap:
+        def find_windows(self) -> list[Any]:
+            return []
+
+        def capture_frame(
+            self, hwnd: int, need_gray: bool = False, window_title: str = ""
+        ) -> CaptureFrame:
+            return CaptureFrame(
+                bgr=blank_frame,
+                gray=None,
+                hwnd=hwnd,
+                window_title=window_title,
+                crop=CropOffset(0, 0, w, h),
+            )
+
+    step_idx = [0]
+    sim_now = [400.0]
+    auto_state = [AutoModeState.MANUAL]
+    mid_battle_survived: list[bool] = []
+    unload_calls: list[int | None] = []
+    destroy_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        step = step_idx[0]
+        step_idx[0] += 1
+        opp_pts = [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
+        ally_pts = [(w * r, h * 0.63) for r in (0.13, 0.315, 0.495, 0.665, 0.835)]
+
+        if step in (0, 1):
+            auto_state[0] = AutoModeState.MANUAL
+            return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+        if step in (2, 3, 4, 5, 6):
+            # 0.8s * 5 = 4.0s transformation cutscene with HIDDEN controls & 0 YOLO boxes
+            auto_state[0] = AutoModeState.HIDDEN
+            return [_Res([])]
+        if step == 7:
+            # Active ally VFX with skill bar open (`is_my_turn=True`) and 0 boxes is also immune
+            auto_state[0] = AutoModeState.MANUAL
+            return [_Res([])]
+        if step in (8, 9):
+            # Resumed combat after cutscene: session & models MUST still be alive!
+            if step == 8:
+                mid_battle_survived.append(unload_calls == [] and destroy_calls == [])
+            auto_state[0] = AutoModeState.MANUAL
+            return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
+        # Steps 10..15: genuine post-combat empty screen under visible MANUAL controls (>= 3.5s)
+        auto_state[0] = AutoModeState.MANUAL
+        return [_Res([])]
+
+    monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
+    monkeypatch.setattr(battle_coord_mod, "win32gui", None)
+    monkeypatch.setattr(
+        battle_coord_mod.time,
+        "time",
+        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.8) or sim_now[0]),
+    )
+    monkeypatch.setattr(mgr.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
+    monkeypatch.setattr(mgr.models, "predict_yolo", _yolo_scripted)
+    monkeypatch.setattr(mgr.models, "has_active_gpu_llm", lambda: False)
+    monkeypatch.setattr(mgr.models, "run_llm_advice", lambda _p: None)
+    def _rec_unload_r(expected_epoch: int | None = None) -> bool:
+        unload_calls.append(expected_epoch)
+        return True
+
+    monkeypatch.setattr(mgr.models, "unload_all", _rec_unload_r)
+    monkeypatch.setattr(mgr.presenter, "ensure_windows", lambda **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "sync_tactical_panel", lambda **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "schedule_advice_text", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "schedule_overlay_frame", lambda **_kw: None)
+    monkeypatch.setattr(mgr.presenter, "destroy_all", lambda _rw: destroy_calls.append("destroyed"))
+    monkeypatch.setattr(mgr.auto_executor, "stop_immediately", lambda: stop_calls.append("stopped"))
+    monkeypatch.setattr(
+        mgr.auto_mode_detector,
+        "detect",
+        lambda _img, check_auto_bar=True: AutoModeDetection(
+            state=auto_state[0],
+            button_center_norm=(0.05, 0.92),
+            has_auto_bar=False,
+            confidence=0.95,
+        ),
+    )
+    monkeypatch.setattr(mgr.turn_detector, "is_my_turn", lambda _img, frame_seq=0: step_idx[0] == 8)
+    monkeypatch.setattr(
+        mgr.turn_detector,
+        "detect_available_skills",
+        lambda _img, frame_seq=0: {"s1": False, "s2": False, "s3": False, "s4": False},
+    )
+
+    mgr.battle_has_started = True
+    mgr.enable_mode("red", has_locked_draft=True)
+    mgr.is_active_session = True
+
+    mgr._battle_loop(
+        cast(Any, None),
+        ["離", "封", "葛", "SP06", "連"],
+        ["玲", "SP桃", "葛", "酒吞", "季"],
+        preferred_hwnd=1234,
+        from_five_picks_lock=True,
+    )
+
+    assert mid_battle_survived == [True]
+    assert unload_calls
+    assert "destroyed" in destroy_calls
+    assert "stopped" in stop_calls
+    assert mgr.consume_match_ended() is True
+
+    # 2. Pure unit boundary verification for 6.5s HIDDEN failsafe vs 3.5s short timer isolation
+    mgr_b = AITacticalManager(repository=repo)
+    mgr_b.battle_has_started = True
+    assert mgr_b._evaluate_yolo_match_end(5, 5, True, 10.0) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 11.0, auto_mode_state=AutoModeState.HIDDEN) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 15.0, auto_mode_state=AutoModeState.HIDDEN) == (False, "")
+    # Short visible timer must start fresh when controls reappear at t=16.0 (never inheriting t=11.0)
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 16.0, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 19.4, auto_mode_state=AutoModeState.MANUAL) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 19.55, auto_mode_state=AutoModeState.MANUAL) == (
+        True,
+        "total_units == 0",
+    )
+
+    # Reset and verify sustained HIDDEN >= 6.5s triggers deep failsafe
+    mgr_b._reset_entry_gate_state()
+    mgr_b.no_box_start_time = 0.0
+    assert mgr_b._evaluate_yolo_match_end(5, 5, True, 30.0) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 31.0, auto_mode_state=AutoModeState.HIDDEN) == (False, "")
+    assert mgr_b._evaluate_yolo_match_end(0, 0, False, 37.4, auto_mode_state=AutoModeState.HIDDEN) == (False, "")
+    ended_hidden, reason_hidden = mgr_b._evaluate_yolo_match_end(
+        0, 0, False, 37.55, auto_mode_state=AutoModeState.HIDDEN
+    )
+    assert ended_hidden is True and "hidden_cutscene_timeout" in reason_hidden
+
+
+def test_yellow_mode_post_25s_combat_ocr_noise_never_preempts_active_match() -> None:
+    """Past 25s in Yellow Mode combat, loose combat/skill text, low-confidence tokens, top-marquee
+    spans, and any token observed while combat controls remain visible never falsely reset the match."""
+    _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
+    repo = ShikigamiRepository(
+        tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
+    )
+    sorted_dict = sorted(dict_map.items(), key=lambda x: len(x[0]), reverse=True)
+
+    def _tok(conf: float, *texts: str) -> list[Any]:
+        return [([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], t, conf) for t in texts]
+
+    def _make_locked_fsm() -> DraftStateMachine:
+        fsm = DraftStateMachine()
+        fsm.step(_tok(0.96, "禁選封陽君"), [], sorted_dict, my_ban="禪", now=10.0, multi_char_shorts=multi_shorts)
+        picks_opp = ["不知火", "龍吟鈴鹿御前", "須佐之男", "大夜摩天閻魔", "天照"]
+        picks_my = ["須佐之男", "不知火", "荒骷髏", "帝釋天", "一目連"]
+        for idx in range(5):
+            fsm.step(
+                _tok(0.96, *picks_opp[: idx + 1]),
+                _tok(0.96, *picks_my[: idx + 1]),
+                sorted_dict,
+                my_ban="禪",
+                now=12.0 + idx,
+                multi_char_shorts=multi_shorts,
+            )
+        assert fsm.has_triggered_five_picks is True
+        return fsm
+
+    # 1. Loose combat/transformation words and single-word badges past 25s must NOT trigger preemption
+    fsm = _make_locked_fsm()
+    for bad_txt in ("禁用", "選擇式神", "我方選擇", "敵方選擇", "我方選中", "敵方選中", "禁療", "不能上"):
+        snap, _ = fsm.step(
+            _tok(0.98, bad_txt),
+            _tok(0.98, bad_txt),
+            sorted_dict,
+            my_ban="禪",
+            now=48.0,
+            is_combat_active=True,
+            combat_control_visible=False,
+            multi_char_shorts=multi_shorts,
+        )
+        assert snap.should_reset_battle is False
+        assert snap.phase == DraftPhase.IN_BATTLE
+        assert len(snap.opp_draft) == 5
+
+    # 2. Low-confidence (< 0.72 preemption / < 0.70 settlement) tokens during active combat never reset
+    low_preempt, _ = fsm.step(
+        _tok(0.58, "禁選式神"),
+        _tok(0.58, "我方禁選"),
+        sorted_dict,
+        my_ban="禪",
+        now=50.0,
+        is_combat_active=True,
+        combat_control_visible=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert low_preempt.should_reset_battle is False
+
+    low_settle, _ = fsm.step(
+        _tok(0.55, "勝利"),
+        [],
+        sorted_dict,
+        my_ban="禪",
+        now=51.0,
+        is_combat_active=True,
+        combat_control_visible=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert low_settle.should_reset_battle is False
+
+    low_queue, _ = fsm.step(
+        _tok(0.55, "配對中"),
+        [],
+        sorted_dict,
+        my_ban="禪",
+        now=52.0,
+        is_combat_active=True,
+        combat_control_visible=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert low_queue.should_reset_battle is False
+
+    # 3. High-confidence header/settlement while bottom-left combat controls remain visible is vetoed!
+    for reset_txt in ("禁選式神", "勝利", "失敗", "配對中"):
+        veto_snap, _ = fsm.step(
+            _tok(0.96, reset_txt),
+            _tok(0.96, "我方禁選"),
+            sorted_dict,
+            my_ban="禪",
+            now=54.0,
+            is_combat_active=True,
+            combat_control_visible=True,
+            multi_char_shorts=multi_shorts,
+        )
+        assert veto_snap.should_reset_battle is False
+        assert veto_snap.phase == DraftPhase.IN_BATTLE
+
+    # 4. Top-strip marquee filter in _scan_settlement_roi() drops top-banner '勝利' while keeping centered settlement,
+    #    and _normalize_matched_known_token no longer whitelists loose '選擇式神'/'我方選擇' tokens.
+    assert _normalize_matched_known_token("選擇式神", frozenset(), ()) is None
+    assert _normalize_matched_known_token("我方選擇", frozenset(), ()) is None
+    assert has_combat_reset_candidate(_tok(0.95, "選擇式神"), _tok(0.95, "我方選擇")) is False
+
+    def _marquee_ocr(img: np.ndarray) -> tuple[list[Any], None]:
+        ih, iw = img.shape[:2]
+        return (
+            [
+                # Top marquee strip (cy/ih = 12/207 -> 0.032 < 0.055): MUST be dropped!
+                ([[iw * 0.42, 6.0], [iw * 0.58, 6.0], [iw * 0.58, 18.0], [iw * 0.42, 18.0]], "勝利", 0.96),
+                # Centered settlement (cy/ih = 95/207 -> 0.257 >= 0.055): kept cleanly
+                ([[iw * 0.60, 80.0], [iw * 0.72, 80.0], [iw * 0.72, 110.0], [iw * 0.60, 110.0]], "失敗", 0.96),
+            ],
+            None,
+        )
+
+    scanner = DraftOcrScanner(ocr_callable=_marquee_ocr, known_tokens=repo.known_ocr_tokens)
+    dummy = np.full((720, 1280, 3), 30, dtype=np.uint8)
+    scanner.scan_draft_rois(dummy, None, True, True, True, now=1.0)
+    opp_res, _my_res, ran = scanner.scan_draft_rois(dummy, None, True, True, True, now=40.0)
+    assert ran is True
+    assert all("勝利" not in str(r[1]) for r in opp_res)
+    assert any("失敗" in str(r[1]) for r in opp_res)
+
+    # 5. Bootstrap _evaluate_combat_reset_veto skips detector when no candidate keyword matches
+    #    and vetoes reset when bottom-left combat controls are visible
+    detect_calls: list[int] = []
+
+    class _FakeCtrlDetector:
+        def __init__(self, state: AutoModeState) -> None:
+            self._state = state
+
+        def detect(self, _img: Any, check_auto_bar: bool = True) -> AutoModeDetection:
+            detect_calls.append(1)
+            return AutoModeDetection(state=self._state, confidence=0.95)
+
+    class _FakeMgr:
+        is_active_session = True
+        battle_has_started = True
+
+    assert bootstrap_mod._evaluate_combat_reset_veto(
+        fsm, _FakeMgr(), cast(Any, _FakeCtrlDetector(AutoModeState.MANUAL)), dummy, _tok(0.95, "禁用"), []
+    ) == (True, False)
+    assert detect_calls == []
+    assert bootstrap_mod._evaluate_combat_reset_veto(
+        fsm, _FakeMgr(), cast(Any, _FakeCtrlDetector(AutoModeState.MANUAL)), dummy, _tok(0.95, "勝利"), []
+    ) == (True, True)
+    assert len(detect_calls) == 1
+    assert bootstrap_mod._evaluate_combat_reset_veto(
+        fsm, _FakeMgr(), cast(Any, _FakeCtrlDetector(AutoModeState.HIDDEN)), dummy, _tok(0.95, "禁選式神"), []
+    ) == (True, False)
+
+    # 6. Genuine post-combat new draft (high-conf + no combat controls) cleanly resets (including '敵方禁中')
+    real_preempt, _ = fsm.step(
+        _tok(0.94, "敵方禁中"),
+        [],
+        sorted_dict,
+        my_ban="禪",
+        now=60.0,
+        is_combat_active=True,
+        combat_control_visible=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert real_preempt.should_reset_battle is True
+    assert real_preempt.phase == DraftPhase.BAN_WAITING
+
+    fsm2 = _make_locked_fsm()
+    real_settle, _ = fsm2.step(
+        _tok(0.94, "勝利"),
+        [],
+        sorted_dict,
+        my_ban="禪",
+        now=60.0,
+        is_combat_active=True,
+        combat_control_visible=False,
+        multi_char_shorts=multi_shorts,
+    )
+    assert real_settle.should_reset_battle is True
+    assert real_settle.phase == DraftPhase.SLEEP

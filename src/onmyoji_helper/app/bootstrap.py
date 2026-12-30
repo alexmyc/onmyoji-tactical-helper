@@ -22,8 +22,8 @@ import cv2
 
 from onmyoji_helper.app.mode_controller import ModeController
 from onmyoji_helper.decision.draft_engine import build_database, get_recommendation
-from onmyoji_helper.decision.draft_fsm import DraftStateMachine
-from onmyoji_helper.domain.models import DraftPhase
+from onmyoji_helper.decision.draft_fsm import DraftStateMachine, has_combat_reset_candidate
+from onmyoji_helper.domain.models import AutoModeState, DraftPhase
 from onmyoji_helper.domain.shikigami_repository import ShikigamiRepository
 from onmyoji_helper.infra.auth_service import check_activation
 from onmyoji_helper.infra.env_loader import load_dotenv_if_present
@@ -41,6 +41,7 @@ from onmyoji_helper.infra.win32_privilege import (
 )
 from onmyoji_helper.ui.demo_sandbox import DemoSandboxWindow
 from onmyoji_helper.ui.main_window import OnmyojiHelperUI
+from onmyoji_helper.vision.auto_mode_detector import AutoModeButtonDetector
 from onmyoji_helper.vision.draft_ocr_scanner import DraftOcrScanner
 
 if TYPE_CHECKING:
@@ -50,6 +51,32 @@ INTERVAL_SLEEP_MODE: float = 1.2
 INTERVAL_BAN_WAIT: float = 0.5
 INTERVAL_ACTIVE_MODE: float = 0.7
 INTERVAL_IN_BATTLE_MODE: float = 2.0
+
+
+def _evaluate_combat_reset_veto(
+    fsm: DraftStateMachine,
+    tactical_mgr: Any,
+    combat_ctrl_detector: AutoModeButtonDetector,
+    frame_bgr: Any,
+    ocr_opp: list[Any],
+    ocr_my: list[Any],
+) -> tuple[bool, bool]:
+    """Returns `(is_combat_active, combat_control_visible)` with zero-cost fast paths."""
+    is_combat_active = bool(
+        tactical_mgr.is_active_session and tactical_mgr.battle_has_started
+    )
+    if not (
+        is_combat_active
+        and fsm.has_triggered_five_picks
+        and has_combat_reset_candidate(ocr_opp, ocr_my)
+    ):
+        return is_combat_active, False
+    ctrl_det = combat_ctrl_detector.detect(frame_bgr, check_auto_bar=True)
+    combat_control_visible = bool(
+        ctrl_det.state in (AutoModeState.MANUAL, AutoModeState.AUTO)
+        or ctrl_det.has_auto_bar
+    )
+    return is_combat_active, combat_control_visible
 
 
 def _process_ui_queue(
@@ -82,6 +109,9 @@ def _draft_ocr_worker(
 
     clicker = CaptureEngine()
     scanner = DraftOcrScanner(known_tokens=repository.known_ocr_tokens)
+    combat_ctrl_detector = AutoModeButtonDetector(
+        ocr_fn=lambda img: scanner._ensure_ocr_engine()(img)
+    )
     fsm = DraftStateMachine()
 
     def push_ui(
@@ -199,15 +229,23 @@ def _draft_ocr_worker(
                     logged_first_ocr = True
                     logger.info(f"👁️ 首次 OCR 讀取成功 (尺寸={w}x{h}): '{first_txt[:40]}'")
 
+            is_combat_active, combat_control_visible = _evaluate_combat_reset_veto(
+                fsm=fsm,
+                tactical_mgr=tactical_mgr,
+                combat_ctrl_detector=combat_ctrl_detector,
+                frame_bgr=frame.bgr,
+                ocr_opp=ocr_opp,
+                ocr_my=ocr_my,
+            )
+
             snapshot, skip_ui_refresh = fsm.step(
                 ocr_opp=ocr_opp,
                 ocr_my=ocr_my,
                 sorted_full_to_short=repository.sorted_full_to_short,
                 my_ban=my_ban,
-                is_combat_active=bool(
-                    tactical_mgr.is_active_session and tactical_mgr.battle_has_started
-                ),
+                is_combat_active=is_combat_active,
                 multi_char_shorts=repository.sorted_multi_shorts,
+                combat_control_visible=combat_control_visible,
             )
 
             if snapshot.should_reset_battle:

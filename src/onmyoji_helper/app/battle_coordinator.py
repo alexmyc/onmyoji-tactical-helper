@@ -87,8 +87,9 @@ class AITacticalManager:
     BYPASS_CLICK_COOLDOWN_SEC: float = 0.85
     BYPASS_POST_RESTORE_COOLDOWN_SEC: float = 10.0
     BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
-    MATCH_END_TOTAL_ZERO_SEC: float = 1.8
-    MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 2.5
+    MATCH_END_TOTAL_ZERO_SEC: float = 3.5
+    MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 3.5
+    MATCH_END_HIDDEN_ZERO_SEC: float = 6.5
     COMBAT_CONFIRM_FRAMES: int = 2
     AUTO_MODE_MANUAL_RESTORE_WARN: str = "⚠️ 遊戲目前仍處於內建「自動」模式，請手動點擊左下角切回"
     AUTO_MODE_RESTORE_FAIL_WARN: str = "⚠️ 無法確認切回手動（遊戲可能仍在自動模式），已觸發安全降級"
@@ -141,6 +142,7 @@ class AITacticalManager:
 
         self.no_box_start_time: float = 0.0
         self._single_wipe_start_time: float = 0.0
+        self._hidden_zero_start_time: float = 0.0
         self._observed_enemy_in_battle: bool = False
         self._observed_ally_in_battle: bool = False
         self._combat_targets_confirmed: bool = False
@@ -447,6 +449,7 @@ class AITacticalManager:
         self._last_my_partial_reset_ts = 0.0
         self._last_my_turn_flag = False
         self._single_wipe_start_time = 0.0
+        self._hidden_zero_start_time = 0.0
         self._observed_enemy_in_battle = False
         self._observed_ally_in_battle = False
         self._combat_targets_confirmed = False
@@ -479,18 +482,21 @@ class AITacticalManager:
         current_time: float,
         tracked_enemy_alive: int | None = None,
         tracked_ally_alive: int | None = None,
+        auto_mode_state: AutoModeState = AutoModeState.MANUAL,
     ) -> tuple[bool, str]:
-        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (Option 1 + Option A).
+        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (HBUG-30/31/32).
 
-        Two-phase arming gate prevents premature match-end resets during 5-pick -> Choose Onmyoji
-        or pre-battle transitions where YOLO momentarily sees zero or single-camp boxes:
+        Guards against pre-battle premature resets (`HBUG-31`) AND transformation/ultimate
+        cutscenes where the bottom-left control button hides (`AutoModeState.HIDDEN`) while
+        YOLO temporarily loses units for `2.0s–4.5s` (`HBUG-32`):
         1) `_combat_targets_confirmed` remains False until both enemy (`>= 1`) and ally (`>= 1`)
            combat units are detected & tracked for `COMBAT_CONFIRM_FRAMES` consecutive frames
            (or immediately on an active `is_my_turn` frame with both camps present).
-        2) Once confirmed, un-graced combat counts govern settlement cleanly without 3.5s grace drag:
-           - `total_units == 0` sustained for `MATCH_END_TOTAL_ZERO_SEC` triggers settlement;
-           - Single-camp wipe (`enemy_count == 0` or `ally_count == 0`) sustained for
-             `MATCH_END_SINGLE_CAMP_WIPE_SEC` while `not is_my_turn` triggers settlement.
+        2) Active `is_my_turn` resets all settlement timers cleanly.
+        3) During `AutoModeState.HIDDEN`, short `3.5s` timers are frozen/cleared; settlement only
+           triggers as a deep failsafe if `HIDDEN` + `total_units == 0` persists `>= 6.5s`.
+        4) Once controls are visible (`MANUAL`/`AUTO`) and `not is_my_turn`, `total_units == 0` or
+           single-camp wipe sustained `>= 3.5s` triggers genuine `MATCH_ENDED`.
         """
         if not self.battle_has_started:
             return False, ""
@@ -521,6 +527,7 @@ class AITacticalManager:
                 self._combat_confirm_streak = 0
             self.no_box_start_time = 0.0
             self._single_wipe_start_time = 0.0
+            self._hidden_zero_start_time = 0.0
             return False, ""
 
         if raw_enemy_count > 0:
@@ -528,7 +535,27 @@ class AITacticalManager:
         if raw_ally_count > 0:
             self._observed_ally_in_battle = True
 
+        if is_my_turn:
+            self.no_box_start_time = 0.0
+            self._single_wipe_start_time = 0.0
+            self._hidden_zero_start_time = 0.0
+            return False, ""
+
         total_raw = raw_enemy_count + raw_ally_count
+        if auto_mode_state == AutoModeState.HIDDEN:
+            # Cutscene / transformation immunity: freeze & clear short visible-UI timers
+            self.no_box_start_time = 0.0
+            self._single_wipe_start_time = 0.0
+            if total_raw == 0:
+                if self._hidden_zero_start_time == 0.0:
+                    self._hidden_zero_start_time = current_time
+                elif (current_time - self._hidden_zero_start_time) >= self.MATCH_END_HIDDEN_ZERO_SEC:
+                    return True, "hidden_cutscene_timeout (total_units == 0)"
+            else:
+                self._hidden_zero_start_time = 0.0
+            return False, ""
+
+        self._hidden_zero_start_time = 0.0
         if total_raw == 0:
             if self.no_box_start_time == 0.0:
                 self.no_box_start_time = current_time
@@ -548,7 +575,7 @@ class AITacticalManager:
 
         enemy_wiped = raw_enemy_count == 0 and self._observed_enemy_in_battle
         ally_wiped = raw_ally_count == 0 and self._observed_ally_in_battle
-        if (enemy_wiped or ally_wiped) and not is_my_turn:
+        if enemy_wiped or ally_wiped:
             if self._single_wipe_start_time == 0.0:
                 self._single_wipe_start_time = current_time
             elif (current_time - self._single_wipe_start_time) >= self.MATCH_END_SINGLE_CAMP_WIPE_SEC:
@@ -1030,6 +1057,7 @@ class AITacticalManager:
         is_my_turn: bool,
         skill_states: dict[str, bool],
         current_time: float,
+        preserve_advice_on_empty: bool = False,
     ) -> DeterministicActionPlan:
         """Identifies the acting unit, synchronizes turn-edge state, and resolves deterministic skill/target."""
         active_slot: str | None = None
@@ -1061,8 +1089,9 @@ class AITacticalManager:
                 prev_active_slot = self.last_turn_key[1] if self.last_turn_key else None
                 turn_key_changed = True
                 self.last_turn_key = current_turn_key
-                self.latest_advice_text = ""
-                self.last_llm_time = 0.0
+                if not (preserve_advice_on_empty and not is_my_turn):
+                    self.latest_advice_text = ""
+                    self.last_llm_time = 0.0
                 if is_my_turn:
                     if prev_was_my_turn and self._bypass_state == "IDLE":
                         if self._had_normal_attempt_this_turn and self._bypass_count_this_turn == 0:
@@ -1822,8 +1851,19 @@ class AITacticalManager:
                         f"| overlay={self.show_overlay} auto_red={self.auto_battle_enabled}"
                     )
 
+                raw_enemy_count = len(raw_opp_pts)
+                raw_ally_count = len(raw_my_pts)
                 plan = self._sync_turn_and_resolve_action(
-                    screen_color, seq, my_status, opp_status, is_my_turn, skill_states, current_time
+                    screen_color,
+                    seq,
+                    my_status,
+                    opp_status,
+                    is_my_turn,
+                    skill_states,
+                    current_time,
+                    preserve_advice_on_empty=(
+                        not is_my_turn and (raw_enemy_count + raw_ally_count) == 0
+                    ),
                 )
                 if not self.sandbox_mode and self._bypass_state == "IDLE":
                     self.auto_executor.observe_turn_state(is_my_turn)
@@ -1898,8 +1938,18 @@ class AITacticalManager:
                             is_cancelled_fn=self._is_cancelled,
                         )
 
-                    raw_enemy_count = len(raw_opp_pts)
-                    raw_ally_count = len(raw_my_pts)
+                    match_end_auto_state = AutoModeState.MANUAL
+                    if (
+                        self._combat_targets_confirmed
+                        and not is_my_turn
+                        and (raw_enemy_count == 0 or raw_ally_count == 0)
+                    ):
+                        auto_det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
+                        match_end_auto_state = (
+                            AutoModeState.AUTO
+                            if (auto_det.state == AutoModeState.AUTO or auto_det.has_auto_bar)
+                            else auto_det.state
+                        )
                     match_ended, match_end_reason = self._evaluate_yolo_match_end(
                         raw_enemy_count,
                         raw_ally_count,
@@ -1907,6 +1957,7 @@ class AITacticalManager:
                         current_time,
                         tracked_enemy_alive=opp_alive_count,
                         tracked_ally_alive=my_alive_count,
+                        auto_mode_state=match_end_auto_state,
                     )
                     if match_ended:
                         logger.info(

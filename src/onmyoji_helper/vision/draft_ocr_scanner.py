@@ -401,16 +401,8 @@ def _normalize_matched_known_token(
             "翻牌阶段",
             "選擇出戰",
             "选择出战",
-            "請選擇式神",
-            "请选择式神",
-            "選擇式神",
-            "选择式神",
-            "對方選擇",
-            "对方选择",
-            "敵方選擇",
-            "敌方选择",
-            "我方選擇",
-            "我方选择",
+            "請選擇出戰",
+            "请选择出战",
         )
     ):
         return cleaned
@@ -817,6 +809,7 @@ class DraftOcrScanner:
         else:
             settle_img = roi_opp_color
 
+        settle_h = int(settle_img.shape[0]) if settle_img.ndim >= 2 else 0
         settle_w = int(settle_img.shape[1]) if settle_img.ndim >= 2 else 0
         ocr_settle, _ = ocr_fn(settle_img)
         raw_settle = list(ocr_settle) if ocr_settle else []
@@ -834,6 +827,17 @@ class DraftOcrScanner:
             txt = str(item[1] or "")
             if any(mq in txt for mq in _WORLD_CHAT_MARQUEE_KEYWORDS):
                 continue
+            center = self._extract_box_center(item)
+            if (
+                center is not None
+                and settle_h > 0
+                and ((center[1] / float(settle_h)) * BAN_UPPER_Y_RATIO) < PICK_TOP_MARQUEE_MAX_Y
+                and not (
+                    any(kw in txt for kw in _OPP_BAN_CUE_KEYWORDS)
+                    or any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS)
+                )
+            ):
+                continue
             if any(kw in txt for kw in _MY_BAN_CUE_KEYWORDS):
                 ocr_my.append(item)
                 continue
@@ -844,7 +848,6 @@ class DraftOcrScanner:
             ):
                 ocr_opp.append(item)
                 continue
-            center = self._extract_box_center(item)
             if center is not None and settle_w > 0 and (center[0] / float(settle_w)) < 0.45:
                 ocr_my.append(item)
             else:
