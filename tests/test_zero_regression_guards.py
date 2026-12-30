@@ -1061,13 +1061,11 @@ def test_yolo_unit_wipe_settlement_criteria_triggers_match_end_and_unload(
 
     monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
     monkeypatch.setattr(battle_coord_mod, "win32gui", None)
-    monkeypatch.setattr(
-        battle_coord_mod.time,
-        "time",
-        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.03) or sim_now[0]),
-    )
+    monkeypatch.setattr(battle_coord_mod.time, "time", lambda: sim_now[0])
+    monkeypatch.setattr(mgr2.models, "warmup_in_background", lambda: None)
 
     def _yolo_predict(_img: np.ndarray) -> list[_Res]:
+        sim_now[0] += 0.05
         ally_pts = [(w * r, h * 0.63) for r in (0.13, 0.315, 0.495, 0.665, 0.835)]
         opp_pts = [] if enemy_wiped_phase[0] else [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
         return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
@@ -1418,6 +1416,7 @@ def test_prebattle_onmyoji_select_zero_targets_never_triggers_premature_reset(
     prebattle_preserved: list[tuple[bool, str, list[str], list[str]]] = []
 
     def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        sim_now[0] += 0.8
         step = frame_step[0]
         frame_step[0] += 1
         # Steps 0..6 (> 4.5s at 0.8s/step): Choose Onmyoji / pre-battle (0 boxes, ally-only, 1 stray frame)
@@ -1456,11 +1455,8 @@ def test_prebattle_onmyoji_select_zero_targets_never_triggers_premature_reset(
 
     monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
     monkeypatch.setattr(battle_coord_mod, "win32gui", None)
-    monkeypatch.setattr(
-        battle_coord_mod.time,
-        "time",
-        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.8) or sim_now[0]),
-    )
+    monkeypatch.setattr(battle_coord_mod.time, "time", lambda: sim_now[0])
+    monkeypatch.setattr(mgr2.models, "warmup_in_background", lambda: None)
     monkeypatch.setattr(mgr2.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
     monkeypatch.setattr(mgr2.models, "predict_yolo", _yolo_scripted)
     monkeypatch.setattr(mgr2.models, "has_active_gpu_llm", lambda: False)
@@ -1565,6 +1561,7 @@ def test_yellow_mode_transformation_cutscene_preserves_advice_and_session(
     post_cutscene_state: list[tuple[bool, str, list[str], list[str]]] = []
 
     def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        sim_now[0] += 0.85
         step = step_idx[0]
         step_idx[0] += 1
         opp_pts = [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
@@ -1579,11 +1576,11 @@ def test_yellow_mode_transformation_cutscene_preserves_advice_and_session(
             mgr.latest_advice_text = "Keep S3 pressure on Enemy Slot 1 after transformation."
             auto_state[0] = AutoModeState.HIDDEN
             return [_Res([])]
-        if step in (3, 4, 5, 6):
-            # 0.7s * 6 = 4.2s cutscene HIDDEN (> old 1.8s / 2.5s thresholds, mixed 0 units & close-up 1 ally)
+        if step in (3, 4, 5, 6, 7):
+            # 0.85s * 5 intervals = 4.25s cutscene HIDDEN (> 3.5s, < 6.5s, mixed 0 units & close-up 1 ally)
             auto_state[0] = AutoModeState.HIDDEN
             return [_Res([_Box(1, w * 0.495, h * 0.63)])] if step == 4 else [_Res([])]
-        if step in (7, 8):
+        if step in (8, 9):
             # Transformation ends -> controls visible again & both camps reappear
             auto_state[0] = AutoModeState.MANUAL
             return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
@@ -1601,11 +1598,8 @@ def test_yellow_mode_transformation_cutscene_preserves_advice_and_session(
 
     monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
     monkeypatch.setattr(battle_coord_mod, "win32gui", None)
-    monkeypatch.setattr(
-        battle_coord_mod.time,
-        "time",
-        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.7) or sim_now[0]),
-    )
+    monkeypatch.setattr(battle_coord_mod.time, "time", lambda: sim_now[0])
+    monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: None)
     monkeypatch.setattr(mgr.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
     monkeypatch.setattr(mgr.models, "predict_yolo", _yolo_scripted)
     monkeypatch.setattr(mgr.models, "has_active_gpu_llm", lambda: False)
@@ -1735,6 +1729,7 @@ def test_red_mode_transformation_cutscene_immune_and_real_settlement_resets(
     stop_calls: list[str] = []
 
     def _yolo_scripted(_img: np.ndarray) -> list[_Res]:
+        sim_now[0] += 0.85
         step = step_idx[0]
         step_idx[0] += 1
         opp_pts = [(w * r, h * 0.31) for r in (0.25, 0.35, 0.45, 0.55, 0.65)]
@@ -1743,31 +1738,28 @@ def test_red_mode_transformation_cutscene_immune_and_real_settlement_resets(
         if step in (0, 1):
             auto_state[0] = AutoModeState.MANUAL
             return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
-        if step in (2, 3, 4, 5, 6):
-            # 0.8s * 5 = 4.0s transformation cutscene with HIDDEN controls & 0 YOLO boxes
+        if step in (2, 3, 4, 5, 6, 7):
+            # 0.85s * 5 intervals = 4.25s transformation cutscene with HIDDEN controls & 0 YOLO boxes
             auto_state[0] = AutoModeState.HIDDEN
             return [_Res([])]
-        if step == 7:
+        if step == 8:
             # Active ally VFX with skill bar open (`is_my_turn=True`) and 0 boxes is also immune
             auto_state[0] = AutoModeState.MANUAL
             return [_Res([])]
-        if step in (8, 9):
+        if step in (9, 10):
             # Resumed combat after cutscene: session & models MUST still be alive!
-            if step == 8:
+            if step == 9:
                 mid_battle_survived.append(unload_calls == [] and destroy_calls == [])
             auto_state[0] = AutoModeState.MANUAL
             return [_Res([_Box(0, x, y) for x, y in opp_pts] + [_Box(1, x, y) for x, y in ally_pts])]
-        # Steps 10..15: genuine post-combat empty screen under visible MANUAL controls (>= 3.5s)
+        # Steps 11+: genuine post-combat empty screen under visible MANUAL controls (>= 3.5s)
         auto_state[0] = AutoModeState.MANUAL
         return [_Res([])]
 
     monkeypatch.setattr(battle_coord_mod, "CaptureEngine", _FakeCap)
     monkeypatch.setattr(battle_coord_mod, "win32gui", None)
-    monkeypatch.setattr(
-        battle_coord_mod.time,
-        "time",
-        lambda: (sim_now.__setitem__(0, sim_now[0] + 0.8) or sim_now[0]),
-    )
+    monkeypatch.setattr(battle_coord_mod.time, "time", lambda: sim_now[0])
+    monkeypatch.setattr(mgr.models, "warmup_in_background", lambda: None)
     monkeypatch.setattr(mgr.models, "ensure_battle_ready", lambda should_abort_fn=None: True)
     monkeypatch.setattr(mgr.models, "predict_yolo", _yolo_scripted)
     monkeypatch.setattr(mgr.models, "has_active_gpu_llm", lambda: False)
