@@ -1,4 +1,4 @@
-"""Regression suite for the 4 critical live-gameplay bugs fixed in v2.0.2.
+"""Regression suite for critical live-gameplay stability invariants.
 
 Covers:
 1. Bug 1 (Draft): Strict opponent-confirmed interlocking lock (`len(my) <= len(opp)`),

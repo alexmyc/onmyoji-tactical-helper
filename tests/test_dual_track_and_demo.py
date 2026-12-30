@@ -157,10 +157,10 @@ def test_demo_sandbox_controller_all_four_scenarios() -> None:
 
 
 def test_version_consistency_and_cross_platform_demo_smoke() -> None:
-    """Ensures `__version__ == '2.1.1'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
+    """Ensures `__version__ == '2.2.0'` and `--demo` runs without Win32, GPU, OCR, or `.env` packages."""
     root_dir = Path(__file__).resolve().parent.parent
     pyproject_data = tomllib.loads((root_dir / "pyproject.toml").read_text(encoding="utf-8"))
-    assert onmyoji_helper.__version__ == "2.1.1"
+    assert onmyoji_helper.__version__ == "2.2.0"
     assert pyproject_data["project"]["version"] == onmyoji_helper.__version__
 
     # Simulate a clean Linux / cross-platform machine (blocking pywin32, pygetwindow, YOLO, Torch, OCR, LLM)
@@ -291,7 +291,7 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     assert p_eval.include_local_env is False
     assert p_eval.write_demo_default_flag is True
     assert p_eval.create_win64_zip is True
-    assert p_eval.zip_filename == "OnmyojiHelper_Evaluation_Sandbox_Win64.zip"
+    assert p_eval.zip_filename == "OnmyojiHelper_EvalSandbox_Win64.zip"
     assert p_eval.require_uac_admin is False
 
     p_sfull = build_release.resolve_profile_spec(
@@ -423,6 +423,18 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
             assert "--collect-all=llama_cpp" in joined
         else:
             assert "--exclude-module=llama_cpp" in joined
+
+    # 5. Verify streaming `.sha256` sidecar generation produces pure-ASCII sha256sum format
+    import hashlib
+
+    sample_zip = tmp_path / "OnmyojiHelper_EvalSandbox_Win64.zip"
+    sample_zip.write_bytes(b"PK\x03\x04_sample_sandbox_payload")
+    sidecar_path, digest = build_release.write_sha256_sidecar(str(sample_zip))
+    sidecar_text = Path(sidecar_path).read_text(encoding="utf-8")
+    assert sidecar_path == f"{sample_zip}.sha256"
+    assert sidecar_text.isascii()
+    assert digest == hashlib.sha256(sample_zip.read_bytes()).hexdigest()
+    assert sidecar_text == f"{digest}  OnmyojiHelper_EvalSandbox_Win64.zip\n"
 
 
 def test_smoke_check_cli_exits_zero() -> None:

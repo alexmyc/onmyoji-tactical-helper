@@ -737,7 +737,7 @@ def test_bypass_restore_pending_timeout_and_manual_interrupt_warnings(
     assert mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in mgr4.latest_auto_action_text
     assert any(mgr4.AUTO_MODE_MANUAL_RESTORE_WARN in s for s in status_updates)
 
-    # 3. `v2.1.1` Fix #2: TRIGGERING -> HIDDEN (cutscene immediately after Auto click)
+    # 3. TRIGGERING -> HIDDEN (cutscene immediately after Auto click)
     #    transfers cleanly into RESTORING with _pending_auto_restore=True and restores MANUAL.
     mgr5, ctrl5 = _build_mgr()
     clicks.clear()

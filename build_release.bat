@@ -21,7 +21,7 @@ echo       - dist\OnmyojiHelper_Hardened_Lite
 echo       - Cython .pyd + whitelist .env + best.pt + excludes llama_cpp + Rule Tier
 echo.
 echo   [3] Offline Evaluation Sandbox
-echo       - dist\OnmyojiHelper_Evaluation_Sandbox + Win64.zip
+echo       - dist\OnmyojiHelper_Evaluation_Sandbox + OnmyojiHelper_EvalSandbox_Win64.zip + .sha256
 echo       - Cython .pyd + ZERO .env + No UAC + auto-opens Offline Demo on click
 echo.
 echo   [4] Standard Full Edition ^(Unencrypted + Local LLM^)

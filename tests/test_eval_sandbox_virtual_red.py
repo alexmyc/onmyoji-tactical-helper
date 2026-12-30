@@ -1,4 +1,4 @@
-"""Regression & Isolation Tests for HR Evaluation Sandbox (`v2.1.1`), Virtual Red Mode & Capture."""
+"""Regression & Isolation Tests for HR Evaluation Sandbox (`v2.2.0`), Virtual Red Mode & Capture."""
 
 from __future__ import annotations
 
@@ -481,7 +481,7 @@ def test_sandbox_ui_telemetry_strip_and_virtual_hud_plan() -> None:
 
 
 def test_unload_cancels_pending_async_llm_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`v2.1.1` Fix #1: `unload_all()` cancels in-flight async GGUF loads cleanly without deadlock."""
+    """Verifies `unload_all()` cancels in-flight async GGUF loads cleanly without deadlock."""
     import threading
     import time
 
@@ -579,7 +579,7 @@ def test_unload_cancels_pending_async_llm_load(monkeypatch: pytest.MonkeyPatch) 
 def test_capture_engine_occlusion_guard_blocks_occluded_imagegrab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`v2.1.1` Fix #3a: Occluded browser falls back cleanly to warning & skips ImageGrab capture."""
+    """Verifies occluded browser falls back cleanly to warning & skips ImageGrab capture."""
     import onmyoji_helper.infra.capture_engine as cap_mod
     from onmyoji_helper.infra.capture_engine import OCCLUDED_BROWSER_WARNING, CaptureEngine
 
@@ -689,7 +689,7 @@ def test_capture_engine_occlusion_guard_blocks_occluded_imagegrab(
 def test_capture_engine_linux_pygetwindow_not_implemented_safe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`v2.1.1` Fix #3b: Importing `capture_engine` on Linux where `pygetwindow` raises
+    """Verifies importing `capture_engine` on Linux where `pygetwindow` raises
     `NotImplementedError` completes cleanly without collection errors."""
     import importlib
 

@@ -539,7 +539,7 @@ class AITacticalManager:
         tracked_ally_alive: int | None = None,
         auto_mode_state: AutoModeState = AutoModeState.MANUAL,
     ) -> tuple[bool, str]:
-        """Evaluates Overlay followable-unit & HIDDEN-cutscene-safe settlement criteria (HBUG-30/31/32/33).
+        """Evaluates Overlay followable-unit & HIDDEN-cutscene-safe settlement criteria.
 
         1) `_combat_targets_confirmed` remains False until both enemy (`>= 1`) and ally (`>= 1`)
            combat units are detected & tracked for `COMBAT_CONFIRM_FRAMES` consecutive frames

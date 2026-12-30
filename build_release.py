@@ -17,7 +17,7 @@ Supported Profiles (`--profile`):
                         + local `.env` + `best.pt` + excludes `llama_cpp` and `.gguf`,
                         injecting `FORCE_LITE_ENGINE=1` for zero-VRAM rule inference.
   3. `eval-sandbox`  -> `dist/OnmyojiHelper_Evaluation_Sandbox/`
-                        + `dist/OnmyojiHelper_Evaluation_Sandbox_Win64.zip`
+                        + `dist/OnmyojiHelper_EvalSandbox_Win64.zip` (+ `.sha256`)
                         Cython 3.3 hardened `.pyd` modules + ZERO `.env` (`.env.example` only)
                         + no UAC prompt + excludes heavy CV/LLM weights + `data/demo_default.flag`
                         (launches Offline Evaluation Sandbox directly on double-click).
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import os
 import pathlib
 import shutil
@@ -37,6 +38,7 @@ import subprocess
 import sys
 import sysconfig
 import time
+import tomllib
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -144,7 +146,7 @@ PROFILES: dict[str, BuildProfileSpec] = {
         force_lite_engine=True,
         default_log_level=None,
         create_win64_zip=True,
-        zip_filename="OnmyojiHelper_Evaluation_Sandbox_Win64.zip",
+        zip_filename="OnmyojiHelper_EvalSandbox_Win64.zip",
     ),
     "standard-full": BuildProfileSpec(
         key="standard-full",
@@ -938,6 +940,36 @@ def _create_zip_archive(source_dir: str, zip_output_path: str) -> float:
     return os.path.getsize(zip_output_path) / (1024 * 1024)
 
 
+def write_sha256_sidecar(file_path: str) -> tuple[str, str]:
+    """Computes streaming SHA-256 and writes a pure-ASCII `.sha256` sidecar checksum file."""
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    digest = hasher.hexdigest()
+    sha256_path = f"{file_path}.sha256"
+    with open(sha256_path, "w", encoding="utf-8", newline="\n") as out_f:
+        out_f.write(f"{digest}  {os.path.basename(file_path)}\n")
+    return sha256_path, digest
+
+
+def _read_app_version(project_root: str) -> str:
+    pyproject_path = os.path.join(project_root, "pyproject.toml")
+    if os.path.isfile(pyproject_path):
+        try:
+            with open(pyproject_path, "rb") as f:
+                data = tomllib.load(f)
+            ver = str(data.get("project", {}).get("version", "")).strip()
+            if ver:
+                return ver
+        except Exception:
+            pass
+    return "2.2.0"
+
+
 def _cleanup_build_artifacts(
     project_root: str,
     cython_tmp_root: str,
@@ -1148,7 +1180,7 @@ def _prompt_interactive_profile() -> str:
     print("  [2] Hardened Lite Edition (No LLM)")
     print("      -> dist/OnmyojiHelper_Hardened_Lite (Cython .pyd + .env + best.pt + Rule Tier)")
     print("  [3] Offline Evaluation Sandbox")
-    print("      -> dist/OnmyojiHelper_Evaluation_Sandbox + Win64.zip (Zero .env, No UAC)")
+    print("      -> dist/OnmyojiHelper_Evaluation_Sandbox + EvalSandbox_Win64.zip + .sha256 (Zero .env, No UAC)")
     print("  [4] Standard Full Edition (Unencrypted + Local LLM)")
     print("      -> dist/OnmyojiHelper_Standard_Full (Standard Python + .env + best.pt + .gguf)")
     print("============================================================================")
@@ -1234,13 +1266,16 @@ def main(argv: list[str] | None = None) -> None:
     work_dir = os.path.join(project_root, "_pyinstaller_work")
     dist_dir = os.path.join(project_root, "dist")
 
+    app_version = _read_app_version(project_root)
     start_time = time.perf_counter()
     print("=" * 76)
-    print(f"  {APP_NAME} Release Builder | Edition [{spec.menu_number}]: {spec.title}")
+    print(f"  {APP_NAME} v{app_version} Release Builder | Edition [{spec.menu_number}]: {spec.title}")
     print("=" * 76)
 
     modules, packages = discover_package_modules(src_root)
     zip_created_path: str | None = None
+    sha256_created_path: str | None = None
+    zip_sha256: str = ""
 
     try:
         discovered_gguf = _preflight_check(project_root, modules, spec=spec)
@@ -1295,7 +1330,9 @@ def main(argv: list[str] | None = None) -> None:
             zip_created_path = os.path.join(dist_dir, spec.zip_filename)
             print(f"\n[ARCHIVE] Compressing Offline Evaluation Sandbox -> {zip_created_path} ...")
             zip_mb = _create_zip_archive(output_app_dir, zip_created_path)
+            sha256_created_path, zip_sha256 = write_sha256_sidecar(zip_created_path)
             print(f"   [OK] Created portable archive: {zip_created_path} ({zip_mb:.1f} MB)")
+            print(f"   [OK] SHA-256 checksum ({zip_sha256}) -> {sha256_created_path}")
     finally:
         if not args.dry_run:
             _cleanup_build_artifacts(project_root, cython_tmp_root, stage_dir, work_dir)
@@ -1307,6 +1344,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"  Output Folder : {final_dir}")
     if zip_created_path:
         print(f"  Portable ZIP  : {zip_created_path}")
+    if sha256_created_path:
+        print(f"  SHA-256 File  : {sha256_created_path}")
+        print(f"  SHA-256 Digest: {zip_sha256}")
     print(f"  Executable    : {os.path.join(final_dir, APP_NAME + '.exe')}")
     print("=" * 76)
 

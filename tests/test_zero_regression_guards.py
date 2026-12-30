@@ -2327,7 +2327,7 @@ def test_overlay_tracked_zero_units_under_visible_controls_resets_in_two_seconds
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When visible controls are present, zero followable units reported by tracking (even when a
-    stray raw box remains unmapped) resets Yellow & Red modes at >= 2.0s while keeping HBUG-31 safe."""
+    stray raw box remains unmapped) resets Yellow & Red modes at >= 2.0s while keeping pre-battle Onmyoji selection safe."""
     _, dict_map, multi_shorts, tags_db = get_public_demo_bundle()
     repo = ShikigamiRepository(
         tags_db=tags_db, full_to_short_map=dict_map, multi_char_shorts=multi_shorts
