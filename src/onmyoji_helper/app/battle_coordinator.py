@@ -41,6 +41,7 @@ from onmyoji_helper.infra.paths import resolve_asset_path
 from onmyoji_helper.ui.battle_presenter import BattlePresenter
 from onmyoji_helper.vision.action_bar_detector import ActionBarDetector
 from onmyoji_helper.vision.auto_mode_detector import AutoModeButtonDetector
+from onmyoji_helper.vision.draft_ocr_scanner import detect_settlement_screen_banner
 from onmyoji_helper.vision.onmyoji_skill_badge import OnmyojiSkillBadgeDetector
 from onmyoji_helper.vision.onmyoji_spatial_addon import (
     detect_weightless_combat_boxes,
@@ -87,9 +88,13 @@ class AITacticalManager:
     BYPASS_CLICK_COOLDOWN_SEC: float = 0.85
     BYPASS_POST_RESTORE_COOLDOWN_SEC: float = 10.0
     BYPASS_AVATAR_ADVANCE_THRESH: float = 0.72
-    MATCH_END_TOTAL_ZERO_SEC: float = 3.5
-    MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 3.5
-    MATCH_END_HIDDEN_ZERO_SEC: float = 6.5
+    MATCH_END_TOTAL_ZERO_SEC: float = 2.0
+    MATCH_END_SINGLE_CAMP_WIPE_SEC: float = 2.0
+    MATCH_END_HIDDEN_ZERO_SEC: float = 4.8
+    FAST_SETTLE_PROBE_INTERVAL_SEC: float = 0.45
+    FAST_SETTLE_MIN_CONFIDENCE: float = 0.45
+    FAST_SETTLE_CENTER_SINGLE_CONF: float = 0.65
+    FAST_SETTLE_CENTER_VOTE_WINDOW_SEC: float = 1.8
     COMBAT_CONFIRM_FRAMES: int = 2
     AUTO_MODE_MANUAL_RESTORE_WARN: str = "⚠️ 遊戲目前仍處於內建「自動」模式，請手動點擊左下角切回"
     AUTO_MODE_RESTORE_FAIL_WARN: str = "⚠️ 無法確認切回手動（遊戲可能仍在自動模式），已觸發安全降級"
@@ -143,6 +148,8 @@ class AITacticalManager:
         self.no_box_start_time: float = 0.0
         self._single_wipe_start_time: float = 0.0
         self._hidden_zero_start_time: float = 0.0
+        self._last_fast_settle_probe_ts: float = 0.0
+        self._fast_settle_center_first_ts: float = 0.0
         self._observed_enemy_in_battle: bool = False
         self._observed_ally_in_battle: bool = False
         self._combat_targets_confirmed: bool = False
@@ -195,6 +202,10 @@ class AITacticalManager:
             self._match_ended_event.clear()
             return True
         return False
+
+    def wait_for_match_end_or_timeout(self, timeout_sec: float) -> bool:
+        """Waits until battle settlement fires or `timeout_sec` elapses for zero-lag draft wakeup."""
+        return self._match_ended_event.wait(timeout=max(0.0, float(timeout_sec)))
 
     def set_repository(self, repository: ShikigamiRepository) -> None:
         """Injects the shared `ShikigamiRepository` initialized at startup."""
@@ -450,6 +461,8 @@ class AITacticalManager:
         self._last_my_turn_flag = False
         self._single_wipe_start_time = 0.0
         self._hidden_zero_start_time = 0.0
+        self._last_fast_settle_probe_ts = 0.0
+        self._fast_settle_center_first_ts = 0.0
         self._observed_enemy_in_battle = False
         self._observed_ally_in_battle = False
         self._combat_targets_confirmed = False
@@ -474,6 +487,48 @@ class AITacticalManager:
         if reset_consecutive:
             self._consecutive_bypass_turns = 0
 
+    def _probe_fast_settlement_banner(
+        self,
+        screen_color: np.ndarray,
+        current_time: float,
+    ) -> tuple[bool, str]:
+        """Scans center/bottom settlement overlays on HIDDEN no-followable-unit frames (~1.0-1.5s exit)."""
+        if (
+            self._last_fast_settle_probe_ts > 0.0
+            and (current_time - self._last_fast_settle_probe_ts) < self.FAST_SETTLE_PROBE_INTERVAL_SEC
+        ):
+            return False, ""
+        self._last_fast_settle_probe_ts = current_time
+
+        ocr_fn = self.auto_mode_detector._ensure_ocr_engine()
+        if ocr_fn is None:
+            return False, ""
+
+        hit, label, conf = detect_settlement_screen_banner(
+            screen_color,
+            ocr_fn,
+            min_confidence=self.FAST_SETTLE_MIN_CONFIDENCE,
+        )
+        if not hit:
+            if (
+                self._fast_settle_center_first_ts > 0.0
+                and (current_time - self._fast_settle_center_first_ts) > self.FAST_SETTLE_CENTER_VOTE_WINDOW_SEC
+            ):
+                self._fast_settle_center_first_ts = 0.0
+            return False, ""
+
+        if label.startswith("unambiguous:") or conf >= self.FAST_SETTLE_CENTER_SINGLE_CONF:
+            return True, f"fast_settlement_banner ({label}, conf={conf:.2f})"
+
+        if (
+            self._fast_settle_center_first_ts > 0.0
+            and (current_time - self._fast_settle_center_first_ts) <= self.FAST_SETTLE_CENTER_VOTE_WINDOW_SEC
+        ):
+            return True, f"fast_settlement_banner_2hit ({label}, conf={conf:.2f})"
+
+        self._fast_settle_center_first_ts = current_time
+        return False, ""
+
     def _evaluate_yolo_match_end(
         self,
         raw_enemy_count: int,
@@ -484,19 +539,17 @@ class AITacticalManager:
         tracked_ally_alive: int | None = None,
         auto_mode_state: AutoModeState = AutoModeState.MANUAL,
     ) -> tuple[bool, str]:
-        """Evaluates authoritative raw-YOLO unit-wipe settlement criteria (HBUG-30/31/32).
+        """Evaluates Overlay followable-unit & HIDDEN-cutscene-safe settlement criteria (HBUG-30/31/32/33).
 
-        Guards against pre-battle premature resets (`HBUG-31`) AND transformation/ultimate
-        cutscenes where the bottom-left control button hides (`AutoModeState.HIDDEN`) while
-        YOLO temporarily loses units for `2.0s–4.5s` (`HBUG-32`):
         1) `_combat_targets_confirmed` remains False until both enemy (`>= 1`) and ally (`>= 1`)
            combat units are detected & tracked for `COMBAT_CONFIRM_FRAMES` consecutive frames
            (or immediately on an active `is_my_turn` frame with both camps present).
         2) Active `is_my_turn` resets all settlement timers cleanly.
-        3) During `AutoModeState.HIDDEN`, short `3.5s` timers are frozen/cleared; settlement only
-           triggers as a deep failsafe if `HIDDEN` + `total_units == 0` persists `>= 6.5s`.
-        4) Once controls are visible (`MANUAL`/`AUTO`) and `not is_my_turn`, `total_units == 0` or
-           single-camp wipe sustained `>= 3.5s` triggers genuine `MATCH_ENDED`.
+        3) Under `AutoModeState.HIDDEN`, short `2.0s` visible timers are cleared and stray 1-box
+           settlement portrait flickers do NOT reset `_hidden_zero_start_time`; only resuming both
+           sides (`>= 2` followable units each) resets the timer, otherwise `>= 4.8s` settles cleanly.
+        4) Under visible controls (`MANUAL`/`AUTO`) and `not is_my_turn`, zero followable units on
+           either camp or both camps sustained `>= 2.0s` triggers `MATCH_ENDED`.
         """
         if not self.battle_has_started:
             return False, ""
@@ -528,6 +581,8 @@ class AITacticalManager:
             self.no_box_start_time = 0.0
             self._single_wipe_start_time = 0.0
             self._hidden_zero_start_time = 0.0
+            self._last_fast_settle_probe_ts = 0.0
+            self._fast_settle_center_first_ts = 0.0
             return False, ""
 
         if raw_enemy_count > 0:
@@ -539,24 +594,41 @@ class AITacticalManager:
             self.no_box_start_time = 0.0
             self._single_wipe_start_time = 0.0
             self._hidden_zero_start_time = 0.0
+            self._fast_settle_center_first_ts = 0.0
             return False, ""
 
-        total_raw = raw_enemy_count + raw_ally_count
+        no_followable_enemy = raw_enemy_count == 0 or eff_enemy_tracked == 0
+        no_followable_ally = raw_ally_count == 0 or eff_ally_tracked == 0
+        both_sides_followable = (not no_followable_enemy) and (not no_followable_ally)
+        both_sides_multi_unit = (
+            raw_enemy_count >= 2
+            and raw_ally_count >= 2
+            and eff_enemy_tracked >= 2
+            and eff_ally_tracked >= 2
+        )
+
         if auto_mode_state == AutoModeState.HIDDEN:
-            # Cutscene / transformation immunity: freeze & clear short visible-UI timers
+            # Cutscene / settlement screen: freeze short timers & ignore 1-box portrait flickers
             self.no_box_start_time = 0.0
             self._single_wipe_start_time = 0.0
-            if total_raw == 0:
-                if self._hidden_zero_start_time == 0.0:
-                    self._hidden_zero_start_time = current_time
-                elif (current_time - self._hidden_zero_start_time) >= self.MATCH_END_HIDDEN_ZERO_SEC:
-                    return True, "hidden_cutscene_timeout (total_units == 0)"
-            else:
+            if both_sides_multi_unit:
                 self._hidden_zero_start_time = 0.0
+                self._fast_settle_center_first_ts = 0.0
+            elif self._hidden_zero_start_time == 0.0:
+                if no_followable_enemy or no_followable_ally:
+                    self._hidden_zero_start_time = current_time
+            elif (current_time - self._hidden_zero_start_time) >= self.MATCH_END_HIDDEN_ZERO_SEC:
+                return True, "hidden_cutscene_timeout (no_followable_units)"
             return False, ""
 
         self._hidden_zero_start_time = 0.0
-        if total_raw == 0:
+        self._fast_settle_center_first_ts = 0.0
+        if both_sides_followable:
+            self.no_box_start_time = 0.0
+            self._single_wipe_start_time = 0.0
+            return False, ""
+
+        if no_followable_enemy and no_followable_ally:
             if self.no_box_start_time == 0.0:
                 self.no_box_start_time = current_time
             elif (current_time - self.no_box_start_time) >= self.MATCH_END_TOTAL_ZERO_SEC:
@@ -569,12 +641,8 @@ class AITacticalManager:
             return False, ""
 
         self.no_box_start_time = 0.0
-        if raw_enemy_count > 0 and raw_ally_count > 0:
-            self._single_wipe_start_time = 0.0
-            return False, ""
-
-        enemy_wiped = raw_enemy_count == 0 and self._observed_enemy_in_battle
-        ally_wiped = raw_ally_count == 0 and self._observed_ally_in_battle
+        enemy_wiped = no_followable_enemy and self._observed_enemy_in_battle
+        ally_wiped = no_followable_ally and self._observed_ally_in_battle
         if enemy_wiped or ally_wiped:
             if self._single_wipe_start_time == 0.0:
                 self._single_wipe_start_time = current_time
@@ -1938,12 +2006,19 @@ class AITacticalManager:
                             is_cancelled_fn=self._is_cancelled,
                         )
 
-                    match_end_auto_state = AutoModeState.MANUAL
-                    if (
+                    need_match_end_probe = bool(
                         self._combat_targets_confirmed
                         and not is_my_turn
-                        and (raw_enemy_count == 0 or raw_ally_count == 0)
-                    ):
+                        and (
+                            raw_enemy_count == 0
+                            or raw_ally_count == 0
+                            or opp_alive_count == 0
+                            or my_alive_count == 0
+                            or self._hidden_zero_start_time > 0.0
+                        )
+                    )
+                    match_end_auto_state = AutoModeState.MANUAL
+                    if need_match_end_probe:
                         auto_det = self.auto_mode_detector.detect(screen_color, check_auto_bar=True)
                         match_end_auto_state = (
                             AutoModeState.AUTO
@@ -1959,6 +2034,17 @@ class AITacticalManager:
                         tracked_ally_alive=my_alive_count,
                         auto_mode_state=match_end_auto_state,
                     )
+                    if (
+                        not match_ended
+                        and need_match_end_probe
+                        and match_end_auto_state == AutoModeState.HIDDEN
+                    ):
+                        fast_hit, fast_reason = self._probe_fast_settlement_banner(
+                            screen_color, current_time
+                        )
+                        if fast_hit:
+                            match_ended = True
+                            match_end_reason = fast_reason
                     if match_ended:
                         logger.info(
                             f"🏁 [BattleLoop] YOLO 完場判定觸發 ({match_end_reason})，"

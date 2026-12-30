@@ -343,7 +343,7 @@ def _draft_ocr_worker(
         )
         if scanner.has_pending_verifications:
             next_sleep = min(next_sleep, 0.6)
-        time.sleep(next_sleep)
+        tactical_mgr.wait_for_match_end_or_timeout(next_sleep)
 
 
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:

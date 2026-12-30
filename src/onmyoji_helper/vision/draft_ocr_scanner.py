@@ -137,10 +137,48 @@ _GLOBAL_CONTROL_KEYWORDS: tuple[str, ...] = (
     "胜利",
     "失敗",
     "失败",
+    "點擊螢幕繼續",
+    "點擊屏幕繼續",
+    "点击屏幕继续",
+    "點擊任意",
+    "点击任意",
+    "智慧戰報",
+    "智能戰報",
+    "智能战报",
+    "智慧战报",
+    "數據統計",
+    "数据统计",
+    "連勝",
+    "连胜",
     "名士",
     "陰陽師",
     "阴阳师",
     "不能上",
+)
+_FAST_SETTLE_CENTER_KEYWORDS: tuple[str, ...] = (
+    "勝利",
+    "胜利",
+    "失敗",
+    "失败",
+    "戰鬥勝利",
+    "战斗胜利",
+    "戰鬥失敗",
+    "战斗失败",
+)
+_FAST_SETTLE_UNAMBIGUOUS_KEYWORDS: tuple[str, ...] = (
+    "點擊螢幕繼續",
+    "點擊屏幕繼續",
+    "点击屏幕继续",
+    "點擊任意",
+    "点击任意",
+    "智慧戰報",
+    "智能戰報",
+    "智能战报",
+    "智慧战报",
+    "數據統計",
+    "数据统计",
+    "連勝",
+    "连胜",
 )
 _GENERIC_BAN_HEADER_KEYWORDS: tuple[str, ...] = (
     "禁選",
@@ -406,7 +444,28 @@ def _normalize_matched_known_token(
         )
     ):
         return cleaned
-    elif any(kw in cleaned for kw in ("胜利", "失败", "配对中", "匹配成功", "名士")):
+    elif any(
+        kw in cleaned
+        for kw in (
+            "胜利",
+            "失败",
+            "连胜",
+            "點擊螢幕",
+            "點擊屏幕",
+            "点击屏幕",
+            "點擊任意",
+            "点击任意",
+            "智慧戰報",
+            "智慧战报",
+            "智能戰報",
+            "智能战报",
+            "數據統計",
+            "数据统计",
+            "配对中",
+            "匹配成功",
+            "名士",
+        )
+    ):
         return cleaned
 
     for mk in multi_char_known:
@@ -425,6 +484,97 @@ def _normalize_matched_known_token(
                     if levenshtein_within_one(cand, known_tok):
                         return known_tok
     return None
+
+
+def detect_settlement_screen_banner(
+    screen_color: np.ndarray | None,
+    ocr_fn: Callable[[np.ndarray], tuple[Any, Any]] | None,
+    min_confidence: float = 0.45,
+) -> tuple[bool, str, float]:
+    """Detects post-battle Victory/Defeat settlement overlays via bottom prompt & center banner OCR.
+
+    Scans two targeted settlement regions cleanly separated from transformation cutscenes:
+    1) Bottom prompt strip (`0.12..0.88W, 0.72..0.99H`) for explicit settlement prompts such as
+       `"點擊螢幕繼續"`, `"智慧戰報"`, or `"數據統計"` (returns immediately if matched);
+    2) Center banner strip (`0.15..0.85W, 0.08..0.52H`) for `"連勝"` or stylized `"勝利"` / `"失敗"`.
+    """
+    if (
+        screen_color is None
+        or ocr_fn is None
+        or screen_color.ndim < 2
+        or screen_color.shape[0] < 100
+        or screen_color.shape[1] < 100
+    ):
+        return False, "", 0.0
+
+    h, w = screen_color.shape[:2]
+
+    def _run_band(rx1: float, ry1: float, rx2: float, ry2: float) -> list[Any]:
+        x1, y1 = max(0, int(w * rx1)), max(0, int(h * ry1))
+        x2, y2 = min(w, int(w * rx2)), min(h, int(h * ry2))
+        roi = screen_color[y1:y2, x1:x2]
+        if roi.size == 0 or roi.shape[0] < 12 or roi.shape[1] < 12:
+            return []
+        rh, rw = roi.shape[:2]
+        if rw > 720:
+            scale = 720.0 / float(rw)
+            work = cv2.resize(
+                roi,
+                (720, max(1, int(round(rh * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        elif rh < 120:
+            work = cv2.resize(roi, (0, 0), fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
+        else:
+            work = roi
+        try:
+            items, _ = ocr_fn(work)
+            return list(items) if items else []
+        except Exception as exc:
+            logger.debug(f"[SettlementBanner] Fast OCR band scan skipped: {exc}")
+            return []
+
+    def _match_band(
+        items: list[Any],
+        keywords: tuple[str, ...],
+        prefix: str,
+    ) -> tuple[bool, str, float]:
+        best_kw = ""
+        best_score = 0.0
+        for item in items:
+            if not isinstance(item, (list, tuple)) or len(item) < 2 or item[1] is None:
+                continue
+            compact_txt = "".join(str(item[1]).split())
+            if not compact_txt:
+                continue
+            matched_kw = next((kw for kw in keywords if kw in compact_txt), "")
+            if not matched_kw:
+                continue
+            score = 1.0
+            if len(item) >= 3 and item[2] is not None:
+                try:
+                    score = float(item[2])
+                except (TypeError, ValueError):
+                    score = 0.0
+            if score >= min_confidence and score > best_score:
+                best_score = score
+                best_kw = matched_kw
+        if best_kw:
+            return True, f"{prefix}:{best_kw}", best_score
+        return False, "", 0.0
+
+    # Pass 1: bottom-center/right settlement prompt strip (never appears during combat cutscenes)
+    bottom_items = _run_band(0.12, 0.72, 0.88, 0.99)
+    hit, label, conf = _match_band(bottom_items, _FAST_SETTLE_UNAMBIGUOUS_KEYWORDS, "unambiguous")
+    if hit:
+        return True, label, conf
+
+    # Pass 2: upper/center settlement banner (`2 連勝`, `勝利`, `失敗`)
+    center_items = _run_band(0.15, 0.08, 0.85, 0.52)
+    hit_u, label_u, conf_u = _match_band(center_items, _FAST_SETTLE_UNAMBIGUOUS_KEYWORDS, "unambiguous")
+    if hit_u:
+        return True, label_u, conf_u
+    return _match_band(center_items, _FAST_SETTLE_CENTER_KEYWORDS, "center")
 
 
 def get_downsampled_blur(img_gray: np.ndarray | None) -> np.ndarray | None:

@@ -78,6 +78,21 @@ DRAFT_PREEMPTION_KEYWORDS: tuple[str, ...] = (
 QUEUE_KEYWORDS: tuple[str, ...] = ("配對中", "配对中", "匹配成功")
 LOBBY_KEYWORDS: tuple[str, ...] = ("名士", "陰陽師", "阴阳师")
 SETTLE_KEYWORDS: tuple[str, ...] = ("勝利", "失敗", "胜利", "失败")
+UNAMBIGUOUS_SETTLE_KEYWORDS: tuple[str, ...] = (
+    "點擊螢幕繼續",
+    "點擊屏幕繼續",
+    "点击屏幕继续",
+    "點擊任意",
+    "点击任意",
+    "智慧戰報",
+    "智能戰報",
+    "智能战报",
+    "智慧战报",
+    "數據統計",
+    "数据统计",
+    "連勝",
+    "连胜",
+)
 
 
 def has_combat_reset_candidate(ocr_opp: Sequence[Any], ocr_my: Sequence[Any]) -> bool:
@@ -97,6 +112,7 @@ def has_combat_reset_candidate(ocr_opp: Sequence[Any], ocr_my: Sequence[Any]) ->
         return False
     return (
         any(kw in combined for kw in DRAFT_PREEMPTION_KEYWORDS)
+        or any(kw in combined for kw in UNAMBIGUOUS_SETTLE_KEYWORDS)
         or any(kw in opp_text for kw in SETTLE_KEYWORDS)
         or any(kw in opp_text for kw in QUEUE_KEYWORDS)
     )
@@ -113,6 +129,7 @@ class DraftStateMachine:
     PICK_UPGRADE_WINDOW_SEC: float = 3.5
     PREEMPTION_MIN_CONFIDENCE: float = 0.72
     COMBAT_SETTLE_MIN_CONFIDENCE: float = 0.70
+    UNAMBIGUOUS_SETTLE_MIN_CONFIDENCE: float = 0.45
 
     @staticmethod
     def _has_confident_keyword(
@@ -505,6 +522,7 @@ class DraftStateMachine:
             if self.five_picks_locked_time > 0.0
             else float("inf")
         )
+        all_ocr_items = list(ordered_ocr_opp) + list(ordered_ocr_my)
         combat_reset_vetoed = bool(is_combat_active and combat_control_visible)
         has_confident_queue = (
             not combat_reset_vetoed
@@ -516,6 +534,18 @@ class DraftStateMachine:
                 else any(kw in full_text_opp for kw in QUEUE_KEYWORDS)
             )
         )
+        has_unambiguous_settle = (
+            not combat_reset_vetoed
+            and (
+                self._has_confident_keyword(
+                    all_ocr_items,
+                    UNAMBIGUOUS_SETTLE_KEYWORDS,
+                    self.UNAMBIGUOUS_SETTLE_MIN_CONFIDENCE,
+                )
+                if is_combat_active
+                else any(kw in combined_text for kw in UNAMBIGUOUS_SETTLE_KEYWORDS)
+            )
+        )
         has_confident_settle = (
             not combat_reset_vetoed
             and (
@@ -525,10 +555,10 @@ class DraftStateMachine:
                 if is_combat_active
                 else any(kw in full_text_opp for kw in SETTLE_KEYWORDS)
             )
-        )
+        ) or has_unambiguous_settle
         has_preempt_kw = (
             self._has_confident_keyword(
-                list(ordered_ocr_opp) + list(ordered_ocr_my),
+                all_ocr_items,
                 DRAFT_PREEMPTION_KEYWORDS,
                 self.PREEMPTION_MIN_CONFIDENCE,
             )
@@ -570,6 +600,22 @@ class DraftStateMachine:
             self.last_wakeup_time = now_ts
             should_reset_battle = True
 
+        if has_confident_settle and not has_confident_queue:
+            had_state = bool(
+                self.remembered_opp_ban
+                or self.opp_draft
+                or self.my_draft
+                or self.has_triggered_five_picks
+            )
+            if had_state:
+                logger.info(
+                    f"🏁 [DraftFSM] 偵測到對局結算畫面，重置狀態 (OCR='{combined_text[:36]}')"
+                )
+            self.reset(DraftPhase.SLEEP)
+            if had_state:
+                should_reset_battle = True
+            return self._make_snapshot(False, should_reset_battle), False
+
         # Even if only the left-side '我方禁選' banner appears on Frame 1, wake up into BAN_WAITING immediately
         if (
             not self.remembered_opp_ban
@@ -608,21 +654,7 @@ class DraftStateMachine:
                     if "匹配成功" in full_text_opp:
                         self.in_ban_waiting = True
 
-            # 2. Settlement screen (victory / defeat / early surrender)
-            elif has_confident_settle:
-                had_state = bool(
-                    self.remembered_opp_ban
-                    or self.opp_draft
-                    or self.my_draft
-                    or self.has_triggered_five_picks
-                )
-                if had_state:
-                    logger.info(f"🏁 [DraftFSM] 偵測到對局結算畫面，重置狀態 (OCR='{full_text_opp[:36]}')")
-                self.reset(DraftPhase.SLEEP)
-                if had_state:
-                    should_reset_battle = True
-
-            # 3. Lobby / rank labels: NEVER reset on VS banner or while 5v5 combat is actively tracked!
+            # 2. Lobby / rank labels: NEVER reset on VS banner or while 5v5 combat is actively tracked!
             elif any(kw in full_text_opp for kw in LOBBY_KEYWORDS):
                 self.last_wakeup_time = now_ts
                 completed_five = (
