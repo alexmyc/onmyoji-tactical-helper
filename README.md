@@ -1,6 +1,6 @@
 # Onmyoji Tactical Helper — Desktop Computer Vision & Decision-Support Tool
 
-*A Windows desktop computer-vision and decision-support tool for turn-based PvP battles that tracks unit positions, reads draft picks, and recommends tactical moves in real time. It never reads or modifies game memory—operating solely on screen pixels via local object detection, OCR, symbolic counter-pick trees, and optional local LLM commentary.*
+*A Windows desktop computer-vision and decision-support tool for turn-based PvP battles that tracks unit positions, reads draft picks, recommends tactical moves in real time, and, in local live builds, can optionally dispatch input actions. It never reads or modifies game memory—operating solely on screen pixels via local object detection, OCR, symbolic counter-pick trees, and optional local LLM commentary.*
 
 [![CI](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/alexmyc/onmyoji-tactical-helper/actions/workflows/ci.yml)
 [![Release v2.2.0](https://img.shields.io/badge/Release-v2.2.0-2EA043?logo=github)](https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.2.0)
@@ -338,7 +338,7 @@ onmyoji-tactical-helper/
 This repository is engineered and published as an independent personal systems-engineering project **for software engineering research, architecture demonstration, and educational purposes only**, exploring local multimodal inference, computer-vision tracking under occlusion, local LLM memory cleanup, mixed-DPI Win32 compositing, and human-in-the-loop desktop UI engineering. It never reads or modifies process memory, injects DLLs, or intercepts network packets—operating solely on screen pixels.
 
 - **Terms of Service (ToS) Notice**: Automated clicking or simulated user input against live online game clients may violate the game publisher's Terms of Service (ToS) and result in account restrictions or bans. The physical input automation modules in this repository are strictly intended for controlled local research; the publicly distributed `eval-sandbox` release (`OnmyojiHelper_EvalSandbox_Win64.zip`) hard-blocks all OS physical clicks (`0 physical clicks`, Virtual Red Mode only). Users are solely responsible for complying with the terms of service of any third-party software.
-- **Intellectual Property & Screenshot Notice**: All game screenshots under [`docs/image/`](docs/image/) are included solely for non-commercial technical demonstration (with third-party player identifiers blurred). All game artwork, characters, UI assets, and trademarks remain the sole property of **NetEase Games**; this repository is neither affiliated with nor endorsed by NetEase Games.
+- **Intellectual Property & Screenshot Notice**: All game screenshots under [`docs/image/`](docs/image/) are included solely for non-commercial technical demonstration (with third-party player identifiers blurred). All game artwork, characters, UI assets, and trademarks remain the sole property of **NetEase Games** and their respective rights holders; this repository is neither affiliated with nor endorsed by NetEase Games.
 
 ---
 

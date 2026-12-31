@@ -8,7 +8,8 @@ version = "2.2.0"
 description = "Real-Time Computer Vision & Edge-AI Desktop Automation System (YOLOv8n + RapidOCR + Gemma-4 GGUF + XMind Decision Tree)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "AGPL-3.0-or-later"}
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "Alex C." }
 ]
