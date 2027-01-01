@@ -12,6 +12,8 @@
 [![Tests & Coverage](https://img.shields.io/badge/Tests-133%20Passing%20(84.00%25%20Scoped%20Core%20Cov)-brightgreen)](pyproject.toml)
 [![ISO Practices](https://img.shields.io/badge/Governance-Self--Mapped%20ISO%20Practices-0A66C2)](docs/ARCHITECTURE.md#8-engineering-standards-alignment--multi-tier-test-governance)
 
+> **30-Second Interactive Browser Demo (For HR & Recruiters — No Install):** [**Launch Live Engineering Replay in Chrome →**](https://alexmyc.github.io/onmyoji-tactical-helper/) *(Recorded telemetry · Zero downloads · Zero OS input)*
+
 ---
 
 ## Overview

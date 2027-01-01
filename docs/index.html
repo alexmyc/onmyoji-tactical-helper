@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Onmyoji Tactical Helper (v2.2.0) — Interactive Engineering Replay</title>
+  <meta
+    name="description"
+    content="Non-technical interactive browser showcase demonstrating real-time computer vision, deterministic rule safety isolation, and controlled action preview without reading game memory or sending OS clicks."
+  />
+  <link rel="stylesheet" href="hr_demo/styles.css" />
+  <script defer src="hr_demo/hr_demo_data.js"></script>
+  <script defer src="hr_demo/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-workspace">Skip to interactive showcase</a>
+
+  <div class="page-shell">
+    <!-- Hero Banner: 5-second clear positioning + honest Recorded Replay disclosure -->
+    <header class="hero-card">
+      <div class="hero-top-meta">
+        <span class="trust-pill" id="trust-badge">
+          Recorded Engineering Replay · No installation · No live game · No OS input
+        </span>
+        <span class="replay-disclaimer" id="replay-notice">
+          This page replays verified project telemetry. No AI model runs inside your browser.
+        </span>
+      </div>
+
+      <h1 class="hero-headline" id="hero-headline">
+        From screen pixels to explainable, controlled decisions.
+      </h1>
+      <p class="hero-subtitle" id="hero-subtitle">
+        Software that watches a complex game screen, understands the tactical state, and recommends or safely previews the next move — without ever reading game memory.
+      </p>
+      <p class="hero-author" id="hero-author">
+        Built by Alex Chan: system architecture, custom YOLOv8n vision model training, and spec-driven orchestration of AI coding agents.
+      </p>
+
+      <!-- Minimal Navigation Bar: 3 stages + 1 explicit Tour trigger (never auto-plays) -->
+      <nav class="stage-nav" aria-label="Showcase Stages">
+        <div class="stage-tabs" role="tablist" aria-label="System Operating Stages">
+          <button
+            type="button"
+            class="stage-btn is-active"
+            role="tab"
+            aria-selected="true"
+            data-stage="stage1"
+            id="tab-stage1"
+          >
+            <span class="dot dot-green" aria-hidden="true"></span>
+            <span class="stage-btn-text">
+              <strong>1. Read &amp; Adapt</strong>
+              <small>Green Mode · Draft &amp; OCR</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="stage-btn"
+            role="tab"
+            aria-selected="false"
+            data-stage="stage2"
+            id="tab-stage2"
+          >
+            <span class="dot dot-yellow" aria-hidden="true"></span>
+            <span class="stage-btn-text">
+              <strong>2. Think &amp; Advise</strong>
+              <small>Yellow Mode · Passive Advisor</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="stage-btn"
+            role="tab"
+            aria-selected="false"
+            data-stage="stage3"
+            id="tab-stage3"
+          >
+            <span class="dot dot-red" aria-hidden="true"></span>
+            <span class="stage-btn-text">
+              <strong>3. Preview Safe Action</strong>
+              <small>Red Mode · Virtual Execution</small>
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="tour-start-btn"
+          id="btn-start-tour"
+          aria-pressed="false"
+        >
+          <span aria-hidden="true">&#9654;</span> Watch 45s Guided Tour
+        </button>
+      </nav>
+
+      <!-- Guided Tour Docked Progress Strip (hidden until visitor explicitly starts tour) -->
+      <section
+        class="tour-bar is-hidden"
+        id="tour-bar"
+        aria-label="Guided Tour Controls"
+      >
+        <div class="tour-bar-info">
+          <span class="tour-pill">Guided Tour</span>
+          <strong id="tour-step-title">Step 1 of 6</strong>
+          <p id="tour-step-caption" class="tour-caption"></p>
+        </div>
+
+        <div class="tour-dots" id="tour-dots" aria-label="Tour Step Progress"></div>
+
+        <div class="tour-actions">
+          <button type="button" class="btn-subtle" id="btn-tour-pause">Pause</button>
+          <button type="button" class="btn-subtle" id="btn-tour-skip">Skip</button>
+          <button type="button" class="btn-subtle btn-subtle-danger" id="btn-tour-exit">Exit</button>
+        </div>
+      </section>
+    </header>
+
+    <!-- Accessible live announcement region for mode shifts, firewall tests & playback status -->
+    <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Main 2-Column Interactive Workspace -->
+    <main id="main-workspace" class="workspace-grid">
+      <!-- LEFT: Dedicated Visual Stage per Mode (never reuses mismatched coordinates) -->
+      <section class="visual-stage-card" aria-labelledby="stage-heading">
+        <div class="stage-card-header">
+          <div>
+            <span class="stage-mode-kicker" id="stage-kicker">Green Mode · Draft &amp; OCR</span>
+            <h2 id="stage-heading" class="stage-heading">1. Read &amp; Adapt</h2>
+          </div>
+          <span class="zero-click-badge" id="stage-safety-badge">
+            0 OS Input · Recorded Replay
+          </span>
+        </div>
+
+        <!-- STAGE 1 VIEW: Clean Vector Draft Board (public_demo_data.py) -->
+        <div class="stage-panel" id="view-stage1" role="tabpanel" aria-labelledby="tab-stage1">
+          <div class="control-strip">
+            <div class="segmented" role="group" aria-label="Draft Scenario">
+              <button
+                type="button"
+                class="seg-btn is-active"
+                data-scenario="normal"
+                id="btn-scenario-normal"
+              >
+                Normal Matchup
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-scenario="pivot"
+                id="btn-scenario-pivot"
+              >
+                Key Counter Banned &rarr; Auto-Pivot
+              </button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Draft Progression">
+              <button type="button" class="seg-btn" data-draft-step="opening" id="btn-step-opening">
+                Opening
+              </button>
+              <button type="button" class="seg-btn is-active" data-draft-step="mid" id="btn-step-mid">
+                Mid-Draft
+              </button>
+              <button type="button" class="seg-btn" data-draft-step="closing" id="btn-step-closing">
+                Pick 5 Handoff
+              </button>
+            </div>
+          </div>
+
+          <div class="draft-board" id="draft-board">
+            <div class="draft-ban-row">
+              <div class="ban-chip ban-enemy">
+                <span class="chip-label">Opponent Banned (Read via OCR)</span>
+                <strong id="draft-enemy-ban">Fengyangjun</strong>
+              </div>
+              <div class="ban-chip ban-phase">
+                <span class="chip-label">FSM State</span>
+                <strong id="draft-phase-badge">Interlocked Counter-Pick</strong>
+              </div>
+              <div class="ban-chip ban-ally">
+                <span class="chip-label">Ally Ban</span>
+                <strong id="draft-my-ban">Ungaikyo</strong>
+              </div>
+            </div>
+
+            <div class="draft-teams-grid">
+              <div class="draft-col draft-col-enemy">
+                <div class="draft-col-head">
+                  <h3>Opponent Picks</h3>
+                  <span class="order-pill">Unordered Set (Any Order)</span>
+                </div>
+                <ul class="hero-chip-list" id="draft-opp-list"></ul>
+                <p class="col-foot">
+                  <strong>Predicted Continuation:</strong>
+                  <span id="draft-opp-preds">—</span>
+                </p>
+              </div>
+
+              <div class="draft-col draft-col-ally">
+                <div class="draft-col-head">
+                  <h3>Our Counter Chain</h3>
+                  <span class="order-pill order-pill-cyan">Strictly Ordered Chain</span>
+                </div>
+                <ul class="hero-chip-list" id="draft-ally-list"></ul>
+                <p class="col-foot" id="draft-backbone-label"></p>
+              </div>
+            </div>
+
+            <div class="draft-recommendation-box" id="draft-rec-box">
+              <div class="rec-top">
+                <span class="rec-badge" id="draft-score-badge">Branch Score 646.0</span>
+                <span class="rec-alt">Backup: <strong id="draft-alt-pick">SP Hououka</strong></span>
+              </div>
+              <div class="rec-main">
+                <span class="rec-prompt">Recommended Next Pick:</span>
+                <strong class="rec-hero" id="draft-next-pick">Kuzunoha</strong>
+              </div>
+              <p class="rec-note" id="draft-step-note"></p>
+            </div>
+          </div>
+        </div>
+
+        <!-- STAGE 2 VIEW: Clean Passive Battle Screen (docs/image/ai_tactical.png) -->
+        <div class="stage-panel is-hidden" id="view-stage2" role="tabpanel" aria-labelledby="tab-stage2">
+          <div class="stage-banner-strip">
+            <span class="banner-tag banner-tag-amber">
+              Passive Mode: 0 In-Game HUD Boxes · 0 Physical Clicks
+            </span>
+            <span class="banner-note">
+              Right panel runs outside the game viewport (`0 px&sup2;` overlap)
+            </span>
+          </div>
+
+          <figure class="screenshot-frame">
+            <img
+              src="image/ai_tactical.png"
+              width="1888"
+              height="887"
+              alt="Clean Yellow Mode battle view showing zero in-game bounding boxes and a detached passive advisory panel on the right"
+              class="stage-img"
+            />
+            <figcaption class="stage-caption" id="stage2-caption">
+              Yellow Mode screenshot captured with redacted top-banner player identifiers. Notice zero bounding boxes or reticles inside the game viewport — only passive tactical text on the right.
+            </figcaption>
+          </figure>
+        </div>
+
+        <!-- STAGE 3 VIEW: Pixel-Aligned 1881x892 SVG Overlay on main_demo.png -->
+        <div class="stage-panel is-hidden" id="view-stage3" role="tabpanel" aria-labelledby="tab-stage3">
+          <div class="control-strip control-strip-stage3">
+            <div class="segmented" role="group" aria-label="Vision Visibility">
+              <button
+                type="button"
+                class="seg-btn is-active"
+                id="btn-vision-on"
+                aria-pressed="true"
+              >
+                What the Software Sees
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                id="btn-vision-off"
+                aria-pressed="false"
+              >
+                What You See
+              </button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Animation Obstruction Simulation">
+              <button type="button" class="seg-btn is-active" data-obstruction="normal" id="btn-obs-normal">
+                Normal Combat
+              </button>
+              <button type="button" class="seg-btn" data-obstruction="cutscene" id="btn-obs-cutscene">
+                Cutscene / VFX Obstruction
+              </button>
+              <button type="button" class="seg-btn" data-obstruction="recovered" id="btn-obs-recovered">
+                Recovered
+              </button>
+            </div>
+          </div>
+
+          <div class="action-playback-bar">
+            <button type="button" class="btn-play-seq" id="btn-play-sequence">
+              <span aria-hidden="true">&#9654;</span> Play Two-Step Sequence
+            </button>
+
+            <button type="button" class="btn-stop-replay" id="btn-stop-replay">
+              <span aria-hidden="true">&#9632;</span> Stop Replay (Esc)
+            </button>
+
+            <span class="brake-caption" id="desktop-brake-caption">
+              Desktop application uses OS-level F12 / ESC emergency brake
+            </span>
+          </div>
+
+          <div class="dryrun-strip" id="stage3-dryrun-banner">
+            <strong>VIRTUAL RED PREVIEW · 0 PHYSICAL OS CLICKS</strong>
+            <span id="stage3-playback-status">Ready — press Play Two-Step Sequence or inspect any unit ring below</span>
+          </div>
+
+          <!-- Pixel-Exact 1881x892 Image + Synchronized SVG Layer -->
+          <div class="svg-stage-wrap" id="svg-stage-wrap">
+            <img
+              src="image/main_demo.png"
+              width="1881"
+              height="892"
+              alt="Red Mode spatial tracking and bottom-right skill bar captured at 125% Windows display scaling"
+              class="stage-img"
+            />
+            <svg
+              id="vision-svg"
+              class="vision-svg"
+              viewBox="0 0 1881 892"
+              preserveAspectRatio="xMidYMid meet"
+              role="img"
+              aria-label="Interactive unit tracking rings, bottom-right skill boxes, and deterministic virtual execution trajectory"
+            >
+              <defs>
+                <filter id="glow-gold" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="4" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+
+              <!-- Desktop boundary guide separating Game Client (0..1364) from Side UI -->
+              <line
+                x1="1364" y1="0" x2="1364" y2="892"
+                stroke="rgba(148,163,184,0.45)"
+                stroke-width="2"
+                stroke-dasharray="8 8"
+              />
+
+              <!-- Layer 1: Tracked 5v5 Unit Rings + Skill Boxes -->
+              <g id="svg-vision-layer" class="svg-vision-layer"></g>
+
+              <!-- Layer 2: Cutscene / VFX Obstruction Veil (shown honestly in Cutscene state) -->
+              <g id="svg-cutscene-veil" class="svg-cutscene-veil is-hidden" aria-hidden="true">
+                <rect x="0" y="0" width="1364" height="892" fill="rgba(11, 16, 32, 0.78)" />
+                <ellipse cx="682" cy="446" rx="460" ry="260" fill="rgba(245, 158, 11, 0.16)" stroke="#f59e0b" stroke-width="3" stroke-dasharray="14 10" />
+                <rect x="272" y="340" width="820" height="190" rx="18" fill="rgba(15, 23, 42, 0.94)" stroke="#f59e0b" stroke-width="2.5" />
+                <text x="682" y="405" text-anchor="middle" fill="#fbbf24" font-size="30" font-weight="700" font-family="system-ui, sans-serif">
+                  CUTSCENE / FULLSCREEN VFX OBSTRUCTION
+                </text>
+                <text x="682" y="450" text-anchor="middle" fill="#e2e8f0" font-size="22" font-family="system-ui, sans-serif">
+                  Bottom-left controls hidden (AutoModeState.HIDDEN) — timers paused safely
+                </text>
+                <text x="682" y="488" text-anchor="middle" fill="#94a3b8" font-size="19" font-family="system-ui, sans-serif">
+                  Existing tactical advice preserved · Software does not guess through VFX
+                </text>
+              </g>
+
+              <!-- Layer 3: Deterministic Execution Path, Virtual Ripples & Pointer -->
+              <g id="svg-exec-layer" class="svg-exec-layer">
+                <path
+                  id="svg-flight-arc"
+                  d="M 1189 835 Q 1030 570 748 411"
+                  fill="none"
+                  stroke="#38bdf8"
+                  stroke-width="5"
+                  stroke-dasharray="14 10"
+                  stroke-linecap="round"
+                  opacity="0"
+                />
+                <circle id="svg-ripple-skill" cx="1189" cy="835" r="24" fill="none" stroke="#22c55e" stroke-width="6" opacity="0" />
+                <circle id="svg-ripple-target" cx="748" cy="411" r="28" fill="none" stroke="#fbbf24" stroke-width="6" opacity="0" />
+                <g id="svg-cursor" transform="translate(1189, 835)" opacity="0">
+                  <circle cx="0" cy="0" r="20" fill="rgba(56, 189, 248, 0.28)" stroke="#38bdf8" stroke-width="3.5" />
+                  <polygon points="0,0 26,12 13,17 9,30" fill="#ffffff" stroke="#0b1020" stroke-width="2.5" />
+                </g>
+              </g>
+            </svg>
+          </div>
+
+          <!-- Accessible Keyboard + Hover Inspection Readout (populated on Tab/Focus/Hover) -->
+          <div class="inspected-unit-bar" id="inspected-unit-bar">
+            <span class="inspect-label">Inspect Tracked Box (Hover or Tab-Focus):</span>
+            <strong id="inspected-unit-text">
+              Enemy [Slot 1] Hatsune Miku · Priority Target #1 · Confidence 0.94
+            </strong>
+          </div>
+
+          <!-- Obstruction Context Banner (Honest Cutscene Guardrails) -->
+          <div class="obstruction-card" id="obstruction-card">
+            <span class="obs-badge" id="obs-badge">Controls Visible · Tracking Active</span>
+            <strong id="obs-headline">Steady 5v5 Tracking &amp; Deterministic Skill Targeting</strong>
+            <p id="obs-summary"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT: Plain-English Decision Architecture & Interactive Highlights -->
+      <aside class="explainer-column" aria-label="Architecture Explanation and Safety Controls">
+        <!-- Always-visible 3-part explanation card synced to active stage -->
+        <section class="explainer-card">
+          <h3 class="card-title">What Happens at This Stage</h3>
+          <dl class="plain-dl">
+            <div class="dl-block">
+              <dt><span class="step-num">1</span> What It Sees (Screen Pixels Only)</dt>
+              <dd id="explain-see"></dd>
+            </div>
+            <div class="dl-block">
+              <dt><span class="step-num">2</span> How It Decides (Deterministic Logic)</dt>
+              <dd id="explain-decide"></dd>
+            </div>
+            <div class="dl-block">
+              <dt><span class="step-num">3</span> Safety Boundary &amp; Guardrail</dt>
+              <dd id="explain-boundary"></dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- Stage-Specific Interactive Highlight Box -->
+        <section class="explainer-card firewall-section" id="sidebar-stage1-note">
+          <h3 class="card-title">Why This Matters in Draft Phase</h3>
+          <p class="muted-copy">
+            Instead of rigid memorized scripts, the decision engine evaluates unordered enemy formations and automatically recalculates surviving counter-chains whenever key heroes are banned.
+          </p>
+          <p class="muted-copy">
+            Try switching to <strong>Key Counter Banned &rarr; Auto-Pivot</strong> on the left to observe how banning <strong>Amaterasu</strong> triggers a viability decay (<code>0.12x</code>) and cleanly pivots to <strong>SP Hououka</strong>.
+          </p>
+        </section>
+
+        <!-- STAGE 2 HIGHLIGHT: Explicit Architectural Firewall Challenge (NO arrows from LLM to Action Plan!) -->
+        <section class="explainer-card firewall-section is-hidden" id="sidebar-firewall">
+          <div class="firewall-header">
+            <h3 class="card-title">AI Safety Firewall Demo</h3>
+            <button type="button" class="btn-unsafe" id="btn-unsafe-ai">
+              Try an Unsafe AI Suggestion
+            </button>
+          </div>
+          <p class="muted-copy">
+            Even if a local language model hallucinates a wrong target or injects JSON keys, it cannot alter automated click plans.
+          </p>
+
+          <div class="firewall-boxes">
+            <!-- Authoritative Rule Engine Box (No incoming arrow from LLM!) -->
+            <div class="fw-box fw-box-rule" id="fw-rule-box">
+              <div class="fw-box-head">
+                <strong>Rule Engine</strong>
+                <span class="fw-tag fw-tag-green">Authoritative Action Plan</span>
+              </div>
+              <ul class="fw-kv">
+                <li><span>Active Unit:</span> <strong>Ally [Slot 4] SP Enma</strong></li>
+                <li><span>Skill Locked:</span> <strong>Skill [S3] Morph &amp; Silence</strong></li>
+                <li><span>Target Locked:</span> <strong>Enemy [Slot 1] Hatsune Miku</strong></li>
+              </ul>
+              <div class="fw-lock-status" id="fw-lock-status">
+                Action Plan Locked: Cast [S3] &rarr; Enemy [Slot 1]
+              </div>
+            </div>
+
+            <!-- Structural Barrier Divider (explicitly zero connection from LLM -> Execution) -->
+            <div class="fw-barrier" aria-label="Strict type isolation barrier">
+              <span>STRUCTURAL TYPE BOUNDARY · NO PATH TO EXECUTION</span>
+            </div>
+
+            <!-- Isolated Advisory LLM Box -->
+            <div class="fw-box fw-box-llm" id="fw-llm-box">
+              <div class="fw-box-head">
+                <strong>Local LLM</strong>
+                <span class="fw-tag fw-tag-amber" id="fw-llm-badge">Advisory Commentary Only</span>
+              </div>
+              <p class="fw-llm-text" id="fw-llm-text"></p>
+              <p class="fw-llm-result" id="fw-llm-result"></p>
+              <button type="button" class="btn-reset-llm is-hidden" id="btn-reset-llm">
+                Reset to Safe Commentary
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- STAGE 3 HIGHLIGHT: Two-Step Deterministic Sequence Timeline -->
+        <section class="explainer-card firewall-section is-hidden" id="sidebar-timeline">
+          <h3 class="card-title">Two-Step Deterministic Sequence</h3>
+          <p class="muted-copy">
+            Every red-mode turn follows an immutable skill-first sequence inside the verified client window — zero target clicks happen if validation fails.
+          </p>
+          <ol class="seq-timeline" id="seq-timeline">
+            <li data-seq="1" class="seq-item">
+              <strong>1. Pre-Check Passed</strong>
+              <span>Game window focused · Skill [S3] castable · Enemy [Slot 1] alive</span>
+            </li>
+            <li data-seq="2" class="seq-item">
+              <strong>2. Virtual Click #1: Select Skill [S3]</strong>
+              <span>Pointer activates skill slot before choosing any target</span>
+            </li>
+            <li data-seq="3" class="seq-item">
+              <strong>3. Controlled Interval (0.24s)</strong>
+              <span>Deterministic settle dwell prevents missed UI animations</span>
+            </li>
+            <li data-seq="4" class="seq-item">
+              <strong>4. Virtual Click #2: Select Target [Enemy Slot 1]</strong>
+              <span>Target coordinates resolved solely from Rule Engine plan</span>
+            </li>
+            <li data-seq="5" class="seq-item">
+              <strong>5. Completed · 0 Physical OS Clicks</strong>
+              <span>Safe replay finished without emitting any OS input event</span>
+            </li>
+          </ol>
+        </section>
+      </aside>
+    </main>
+
+    <!-- 4 Expandable Proof Metric Cards ("View test context") -->
+    <section class="metrics-section" aria-label="Measured Engineering Metrics">
+      <div class="section-head">
+        <h2>Verified Engineering Metrics</h2>
+        <p>Click <em>View test context</em> on any metric to inspect exact measurement scope and hardware limits.</p>
+      </div>
+      <div class="metrics-grid" id="metrics-grid"></div>
+    </section>
+
+    <!-- Summary Card: What This Project Demonstrates -->
+    <section class="summary-card" aria-label="What This Project Demonstrates">
+      <div class="summary-header">
+        <div>
+          <h2>What This Project Demonstrates</h2>
+          <p>Production-minded desktop systems engineering uniting computer vision, deterministic guardrails, and honest verification.</p>
+        </div>
+        <div class="summary-links">
+          <a class="link-btn link-btn-primary" href="https://github.com/alexmyc/onmyoji-tactical-helper" target="_blank" rel="noopener noreferrer">
+            GitHub Repository
+          </a>
+          <a class="link-btn" href="https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">
+            Release v2.2.0
+          </a>
+          <a class="link-btn" href="https://github.com/alexmyc/onmyoji-tactical-helper/blob/v2.2.0/LICENSE" target="_blank" rel="noopener noreferrer">
+            AGPL-3.0 License
+          </a>
+        </div>
+      </div>
+
+      <div class="pillars-grid">
+        <article class="pillar-item">
+          <h3>1. Multimodal Perception Under Noise</h3>
+          <p>Combines custom-trained YOLOv8n detection, 2D affine spatial tracking through occlusion, CPU RapidOCR draft parsing, and mixed-DPI Win32 client projection.</p>
+        </article>
+        <article class="pillar-item">
+          <h3>2. Deterministic Safety Firewall</h3>
+          <p>Decouples executable rules (skill/target locking, single-per-turn bypass latching, pre-click target checks, OS-level emergency brake) from optional local Gemma-4 commentary.</p>
+        </article>
+        <article class="pillar-item">
+          <h3>3. Spec-Driven Quality &amp; Resource Control</h3>
+          <p>Reclaims ~2.75 GB local LLM memory post-match (+0.30 MB 9-cycle drift) and enforces Ruff, Mypy, cross-platform pytest coverage, and CI least-privilege gates.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Honest Legal, ToS & IP Footer -->
+    <footer class="site-footer">
+      <p>
+        <strong>License:</strong> Distributed under
+        <a href="https://github.com/alexmyc/onmyoji-tactical-helper/blob/v2.2.0/LICENSE" target="_blank" rel="noopener noreferrer">GNU AGPL-3.0-or-later</a>,
+        aligned with the project's dependency on <code>ultralytics</code> (AGPL-3.0).
+      </p>
+      <p>
+        <strong>Terms of Service &amp; Research Scope:</strong> Automated clicking against live online game clients may violate publisher Terms of Service (ToS) and result in account restrictions. Physical input modules are included strictly for controlled local research; both this browser showcase and the downloadable evaluation sandbox enforce zero physical OS clicks.
+      </p>
+      <p>
+        <strong>Intellectual Property Notice:</strong> Embedded gameplay screenshots are used solely for non-commercial technical demonstration with third-party player identifiers redacted. All game artwork, characters, UI assets, and trademarks remain the sole property of <strong>NetEase Games</strong> and their respective rights holders.
+      </p>
+    </footer>
+  </div>
+</body>
+</html>
