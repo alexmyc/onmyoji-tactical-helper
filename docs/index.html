@@ -6,7 +6,7 @@
   <title>Onmyoji Tactical Helper (v2.2.0) — Interactive Engineering Replay</title>
   <meta
     name="description"
-    content="Non-technical interactive browser showcase demonstrating real-time computer vision, deterministic rule safety isolation, and controlled action preview without reading game memory or sending OS clicks."
+    content="Interactive recorded engineering showcase demonstrating computer vision, deterministic decision-making and safe action simulation using verified project telemetry."
   />
   <link rel="stylesheet" href="hr_demo/styles.css" />
   <script defer src="hr_demo/hr_demo_data.js"></script>
@@ -177,7 +177,7 @@
                 <strong id="draft-enemy-ban">Fengyangjun</strong>
               </div>
               <div class="ban-chip ban-phase">
-                <span class="chip-label">FSM State</span>
+                <span class="chip-label">Battle Phase</span>
                 <strong id="draft-phase-badge">Interlocked Counter-Pick</strong>
               </div>
               <div class="ban-chip ban-ally">
@@ -230,7 +230,7 @@
               Passive Mode: 0 In-Game HUD Boxes · 0 Physical Clicks
             </span>
             <span class="banner-note">
-              Right panel runs outside the game viewport (`0 px&sup2;` overlap)
+              Right panel sits outside the game viewport (0 px&sup2; overlap)
             </span>
           </div>
 
@@ -251,14 +251,14 @@
         <!-- STAGE 3 VIEW: Pixel-Aligned 1881x892 SVG Overlay on main_demo.png -->
         <div class="stage-panel is-hidden" id="view-stage3" role="tabpanel" aria-labelledby="tab-stage3">
           <div class="control-strip control-strip-stage3">
-            <div class="segmented" role="group" aria-label="Vision Visibility">
+            <div class="segmented" role="group" aria-label="Overlay Layer Mode">
               <button
                 type="button"
                 class="seg-btn is-active"
                 id="btn-vision-on"
                 aria-pressed="true"
               >
-                What the Software Sees
+                Interactive SVG Annotations
               </button>
               <button
                 type="button"
@@ -266,7 +266,7 @@
                 id="btn-vision-off"
                 aria-pressed="false"
               >
-                What You See
+                Original App Overlay
               </button>
             </div>
 
@@ -382,7 +382,7 @@
           <div class="inspected-unit-bar" id="inspected-unit-bar">
             <span class="inspect-label">Inspect Tracked Box (Hover or Tab-Focus):</span>
             <strong id="inspected-unit-text">
-              Enemy [Slot 1] Hatsune Miku · Priority Target #1 · Confidence 0.94
+              Enemy [Slot 1] Hatsune Miku · Priority Target #1 · Tracked on 1881x892 Frame
             </strong>
           </div>
 
@@ -432,7 +432,7 @@
           <div class="firewall-header">
             <h3 class="card-title">AI Safety Firewall Demo</h3>
             <button type="button" class="btn-unsafe" id="btn-unsafe-ai">
-              Try an Unsafe AI Suggestion
+              Simulate an Unsafe AI Suggestion (Recorded Test Case)
             </button>
           </div>
           <p class="muted-copy">
@@ -529,7 +529,10 @@
             GitHub Repository
           </a>
           <a class="link-btn" href="https://github.com/alexmyc/onmyoji-tactical-helper/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">
-            Release v2.2.0
+            Official v2.2.0 Release
+          </a>
+          <a class="link-btn" href="https://github.com/alexmyc" target="_blank" rel="noopener noreferrer">
+            GitHub Profile &amp; Contact
           </a>
           <a class="link-btn" href="https://github.com/alexmyc/onmyoji-tactical-helper/blob/v2.2.0/LICENSE" target="_blank" rel="noopener noreferrer">
             AGPL-3.0 License

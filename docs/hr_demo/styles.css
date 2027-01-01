@@ -612,6 +612,9 @@ summary:focus-visible,
 
 .screenshot-frame {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 .stage-img {
@@ -620,6 +623,13 @@ summary:focus-visible,
   height: auto;
   border-radius: 9px;
   border: 1px solid var(--border);
+}
+
+.screenshot-frame .stage-img {
+  max-height: 54vh;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
 }
 
 .stage-caption {
@@ -699,8 +709,9 @@ summary:focus-visible,
 
 .svg-stage-wrap {
   position: relative;
-  width: 100%;
+  width: min(100%, calc(54vh * 1881 / 892));
   aspect-ratio: 1881 / 892;
+  margin: 0 auto;
   border-radius: 9px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -1247,6 +1258,29 @@ summary:focus-visible,
 
   .tour-start-btn {
     width: 100%;
+  }
+
+  .screenshot-frame .stage-img {
+    max-height: none;
+    width: 100%;
+  }
+
+  .svg-stage-wrap {
+    width: 100%;
+  }
+
+  .svg-unit-label {
+    font-size: 22px;
+    paint-order: stroke;
+    stroke: #0b1020;
+    stroke-width: 5px;
+  }
+
+  .svg-skill-label {
+    font-size: 20px;
+    paint-order: stroke;
+    stroke: #0b1020;
+    stroke-width: 4px;
   }
 }
 

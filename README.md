@@ -37,8 +37,8 @@ Hiring managers and non-technical recruiters can evaluate the system directly in
 1. **Open the Live Showcase**: Launch [**`https://alexmyc.github.io/onmyoji-tactical-helper/`**](https://alexmyc.github.io/onmyoji-tactical-helper/) *(or double-click [`docs/index.html`](docs/index.html) locally in Chrome)*. All telemetry is pre-verified and replayed deterministically in the browser.
 2. **Explore All Three Operating Stages (`0` OS Clicks Guaranteed)**:
    - **Stage 1 (`Read & Adapt` / Green Mode)**: Inspect pixel-based Ban/Pick OCR and toggle **Key Counter Banned -> Auto-Pivot** to watch `Amaterasu` bans trigger `0.12x` viability decay and pivot cleanly to `SP Hououka`.
-   - **Stage 2 (`Think & Advise` / Yellow Mode)**: Inspect the clean passive battle screen (`0` HUD overlays) and click **Try an Unsafe AI Suggestion** to verify that LLM hallucinations cannot overwrite the deterministic Rule Engine plan.
-   - **Stage 3 (`Preview Safe Action` / Red Mode)**: Toggle **What the Software Sees / What You See**, simulate **Cutscene / VFX Obstruction -> Recovered**, and click **Play Two-Step Sequence** (plus **Stop Replay / Esc**) to inspect `[S3] -> 0.24s -> Enemy [Slot 1]` virtual execution with zero physical clicks.
+   - **Stage 2 (`Think & Advise` / Yellow Mode)**: Inspect the clean passive battle screen (`0` HUD overlays) and click **Simulate an Unsafe AI Suggestion (Recorded Test Case)** to verify that LLM hallucinations cannot overwrite the deterministic Rule Engine plan.
+   - **Stage 3 (`Preview Safe Action` / Red Mode)**: Toggle **Interactive SVG Annotations / Original App Overlay**, simulate **Cutscene / VFX Obstruction -> Recovered**, and click **Play Two-Step Sequence** (plus **Stop Replay / Esc**) to inspect `[S3] -> 0.24s -> Enemy [Slot 1]` virtual execution with zero physical clicks.
 3. **Need a Quick Summary?** Click **Watch 45s Guided Tour** at the top (with `Pause / Resume / Skip / Exit`), or expand **View test context** on any metric card. For Windows source-level evaluation against local YouTube windows, see [Option B (`python run_app.py --demo`)](#2-option-b-cross-platform-source-sandbox--windows--linux).
 
 ---
@@ -240,7 +240,7 @@ The controls and test tiers below are **self-mapped to ISO/IEC 25010, 27001, and
 
 ### 1. Option A (Interactive Browser Showcase — Recommended for HR & Recruiters)
 1. Open [**`https://alexmyc.github.io/onmyoji-tactical-helper/`**](https://alexmyc.github.io/onmyoji-tactical-helper/) in Chrome, Edge, or any modern desktop/mobile browser *(or clone and double-click [`docs/index.html`](docs/index.html) offline)*.
-2. **Zero installation, zero downloads, zero OS input**: step interactively through **1. Read & Adapt** (real `DraftEngine` auto-pivot on ban), **2. Think & Advise** (`Try an Unsafe AI Suggestion` firewall test), and **3. Preview Safe Action** (pixel-aligned SVG overlay, two-step virtual sequence, and cutscene protection), or run the **45s Guided Tour**.
+2. **Zero installation, zero downloads, zero OS input**: step interactively through **1. Read & Adapt** (real `DraftEngine` auto-pivot on ban), **2. Think & Advise** (`Simulate an Unsafe AI Suggestion (Recorded Test Case)` firewall test), and **3. Preview Safe Action** (pixel-aligned SVG overlay toggle, two-step virtual sequence, and cutscene protection), or run the **45s Guided Tour**.
 
 ### 2. Option B (Cross-Platform Source Sandbox — Windows & Linux)
 ```bash
@@ -315,7 +315,7 @@ onmyoji-tactical-helper/
 ├── scripts/
 │   └── run_benchmarks.py              # Reproducible micro + E2E latency & LLM memory harness
 ├── run_app.py                         # Pre-import DPI & conditional UAC bootstrapper
-├── build_release.bat                  # Pure-ASCII interactive 4-profile release builder menu
+├── build_release.bat                  # Pure-ASCII interactive 3-profile release builder menu
 ├── build_release.py                   # Multi-profile Cython 3.3 .pyd Source Code Hardening & PyInstaller packager
 ├── src/
 │   └── onmyoji_helper/                # 37 layered modules (45 Mypy-verified source files)

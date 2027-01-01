@@ -22,6 +22,20 @@
     );
   }
 
+  function scrollElementIntoView(el) {
+    if (!el || typeof el.scrollIntoView !== "function") {
+      return;
+    }
+    try {
+      el.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    } catch (err) {
+      el.scrollIntoView(true);
+    }
+  }
+
   function AnimationController() {
     this._timeouts = [];
     this._rafs = [];
@@ -88,6 +102,7 @@
 
     var dom = {
       announcer: byId("live-announcer"),
+      visualStageCard: document.querySelector(".visual-stage-card"),
       stageButtons: document.querySelectorAll(".stage-btn"),
       stagePanels: {
         stage1: byId("view-stage1"),
@@ -368,8 +383,7 @@
           eu.name +
           " (" +
           eu.role +
-          ") · Detection Confidence " +
-          eu.confidence;
+          ") · Tracked on 1881x892 Frame";
 
         g.appendChild(
           createSvgEl("circle", {
@@ -420,6 +434,7 @@
           })
         );
         var txt = createSvgEl("text", {
+          class: "svg-unit-label",
           x: eu.cx,
           y: labelY + 19,
           "text-anchor": "middle",
@@ -447,8 +462,7 @@
           au.name +
           " (" +
           au.role +
-          ") · Detection Confidence " +
-          au.confidence;
+          ") · Tracked on 1881x892 Frame";
 
         ag.appendChild(
           createSvgEl("circle", {
@@ -487,6 +501,7 @@
           })
         );
         var aTxt = createSvgEl("text", {
+          class: "svg-unit-label",
           x: aLabelX + aLabelW / 2,
           y: aLabelY + 19,
           "text-anchor": "middle",
@@ -547,6 +562,7 @@
           })
         );
         var sTxt = createSvgEl("text", {
+          class: "svg-skill-label",
           x: sk.cx,
           y: sk.y - 10,
           "text-anchor": "middle",
@@ -638,6 +654,7 @@
     function playTwoStepSequence(fromGuidedTour) {
       if (!fromGuidedTour) {
         cancelGuidedTour("Guided tour paused for manual action preview.");
+        scrollElementIntoView(byId("svg-stage-wrap"));
       }
       if (state.obstructionKey === "cutscene") {
         state.obstructionKey = "normal";
@@ -770,6 +787,9 @@
         renderStage3State();
       }
       announce("Switched to " + meta.stepLabel + ".");
+      if (!fromTour) {
+        scrollElementIntoView(dom.visualStageCard);
+      }
     }
 
     // Guided Tour Logic (explicit start only; Pause/Resume/Skip/Exit + manual preemption)
@@ -858,6 +878,7 @@
       state.tour.paused = false;
       dom.tourBar.classList.remove("is-hidden");
       dom.btnStartTour.setAttribute("aria-pressed", "true");
+      scrollElementIntoView(dom.tourBar);
       runTourStep(0);
       announce("Started 45 second guided tour.");
     }
@@ -899,6 +920,7 @@
       cancelGuidedTour("Manual firewall test triggered.");
       state.unsafeIndex += 1;
       renderStage2Firewall();
+      scrollElementIntoView(dom.sidebarFirewall);
       announce("Unsafe AI suggestion blocked by Rule Engine boundary. Action plan unchanged.");
     });
 

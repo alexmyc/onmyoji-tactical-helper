@@ -240,7 +240,6 @@
           cx: 102,
           cy: 643,
           r: 32,
-          confidence: "0.94",
           active: true,
         },
         {
@@ -251,7 +250,6 @@
           cx: 357,
           cy: 594,
           r: 30,
-          confidence: "0.92",
           active: false,
         },
         {
@@ -262,7 +260,6 @@
           cx: 592,
           cy: 557,
           r: 30,
-          confidence: "0.91",
           active: false,
         },
         {
@@ -273,7 +270,6 @@
           cx: 829,
           cy: 596,
           r: 38,
-          confidence: "0.95",
           active: false,
         },
       ],
@@ -286,7 +282,6 @@
           cx: 326,
           cy: 398,
           r: 28,
-          confidence: "0.89",
           priority: false,
         },
         {
@@ -297,7 +292,6 @@
           cx: 467,
           cy: 415,
           r: 28,
-          confidence: "0.91",
           priority: false,
         },
         {
@@ -308,7 +302,6 @@
           cx: 607,
           cy: 433,
           r: 28,
-          confidence: "0.90",
           priority: false,
         },
         {
@@ -320,7 +313,6 @@
           cy: 411,
           r: 42,
           reticleR: 56,
-          confidence: "0.94",
           priority: true,
         },
         {
@@ -331,7 +323,6 @@
           cx: 881,
           cy: 400,
           r: 28,
-          confidence: "0.88",
           priority: false,
         },
       ],
@@ -523,15 +514,15 @@
       },
       {
         value: "13.13 ms",
-        label: "Recorded gameplay frame P50",
+        label: "Typical recorded frame time (median)",
         context:
-          "Offline stress sample measured on one Windows 10 test laptop (NVIDIA RTX 3080 Laptop GPU, 16 logical cores) across 105 recorded 1080p frames (YOLOv8n + TurnDetector + spatial add-on). Separately, reproducible synthetic 1280x720 end-to-end microbenchmarks measure 2.47 ms P50 (2.92 ms P99) across 5 runs.",
+          "Offline stress sample measured on one Windows 10 test laptop (NVIDIA RTX 3080 Laptop GPU, 16 logical cores) across 105 recorded 1080p frames (YOLOv8n + TurnDetector + spatial add-on; median P50). Separately, reproducible synthetic 1280x720 end-to-end microbenchmarks measure 2.47 ms P50 (2.92 ms P99) across 5 runs.",
       },
       {
         value: "2,756 MB",
-        label: "Post-match local LLM RSS reclaimed",
+        label: "Post-match local AI memory reclaimed",
         context:
-          "Measured when unloading the local quantized Gemma-4 2.89 GB GGUF model after match end via post-join Llama.close(), CUDA cache purge, and Win32 working-set trimming: RSS drops from 2,895.36 MB peak down to 139.02 MB (+0.30 MB drift across 9 consecutive stress cycles; 2,746.7–2,747.5 MB private commit reclaimed in scripts/run_benchmarks.py).",
+          "Measured when unloading the local quantized Gemma-4 2.89 GB GGUF model after match end via post-join Llama.close(), CUDA cache purge, and Win32 working-set trimming: process memory (RSS) drops from 2,895.36 MB peak down to 139.02 MB (+0.30 MB drift across 9 consecutive stress cycles; 2,746.7–2,747.5 MB private commit reclaimed in scripts/run_benchmarks.py).",
       },
       {
         value: "0",
