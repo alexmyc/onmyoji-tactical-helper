@@ -238,18 +238,31 @@ summary:focus-visible,
   border-color: var(--green);
 }
 
-/* Guided Tour Control Strip */
+body.tour-active {
+  padding-bottom: 120px;
+}
+
+/* Guided Tour Control Strip (fixed to viewport bottom whenever active) */
 .tour-bar {
-  margin-top: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  background: rgba(11, 16, 32, 0.88);
-  border: 1px solid rgba(56, 189, 248, 0.42);
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  margin-top: 0;
+  padding: 12px max(20px, calc((100vw - 1420px) / 2 + 20px));
+  border-radius: 0;
+  background: rgba(11, 16, 32, 0.96);
+  border-top: 1.5px solid rgba(56, 189, 248, 0.58);
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.55);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
+  gap: 8px 16px;
 }
 
 .tour-bar-info {
@@ -759,6 +772,94 @@ summary:focus-visible,
   transition: opacity 0.12s ease;
 }
 
+/* Compact Unit & Skill Legend Strip */
+.unit-legend-strip {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-group-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  min-width: 56px;
+}
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: #e2e8f0;
+  font-size: 0.74rem;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.legend-chip:hover {
+  border-color: var(--cyan);
+}
+
+.legend-code {
+  font-weight: 800;
+}
+
+.legend-chip-enemy {
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.legend-chip-enemy .legend-code {
+  color: #fecaca;
+}
+
+.legend-chip-priority {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.legend-chip-priority .legend-code {
+  color: #fde68a;
+}
+
+.legend-chip-ally {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.legend-chip-ally .legend-code {
+  color: #bae6fd;
+}
+
+.legend-chip-skill {
+  border-color: rgba(148, 163, 184, 0.38);
+}
+
+.legend-chip-skill-active {
+  border-color: rgba(34, 197, 94, 0.62);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.legend-chip-skill-active .legend-code {
+  color: #bbf7d0;
+}
+
 .inspected-unit-bar {
   margin-top: 8px;
   padding: 7px 10px;
@@ -1241,8 +1342,30 @@ summary:focus-visible,
 }
 
 @media (max-width: 899px) {
+  body.tour-active {
+    padding-bottom: 190px;
+  }
+
   .page-shell {
     padding: 12px 12px 32px;
+  }
+
+  .tour-bar {
+    padding: 10px 12px;
+    gap: 6px 10px;
+  }
+
+  .tour-bar-info {
+    flex: 1 1 100%;
+  }
+
+  .tour-caption {
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
+  .tour-actions {
+    margin-left: auto;
   }
 
   .draft-ban-row,
@@ -1281,6 +1404,26 @@ summary:focus-visible,
     paint-order: stroke;
     stroke: #0b1020;
     stroke-width: 4px;
+  }
+}
+
+@media (max-width: 639px) {
+  .svg-unit-label,
+  .svg-skill-label {
+    font-size: 36px;
+    paint-order: stroke;
+    stroke: #0b1020;
+    stroke-width: 7px;
+    stroke-linejoin: round;
+  }
+
+  .legend-group-title {
+    flex-basis: 100%;
+  }
+
+  .legend-chip {
+    font-size: 0.76rem;
+    padding: 4px 8px;
   }
 }
 

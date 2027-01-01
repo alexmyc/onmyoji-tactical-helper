@@ -22,18 +22,30 @@
     );
   }
 
-  function scrollElementIntoView(el) {
+  function scrollElementIntoView(el, blockMode) {
     if (!el || typeof el.scrollIntoView !== "function") {
       return;
     }
     try {
       el.scrollIntoView({
         behavior: prefersReducedMotion() ? "auto" : "smooth",
-        block: "nearest",
+        block: blockMode || "nearest",
       });
     } catch (err) {
       el.scrollIntoView(true);
     }
+  }
+
+  function isCompactMobileViewport() {
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia("(max-width: 639px)").matches;
+    }
+    return window.innerWidth < 640;
+  }
+
+  function extractShortCode(prefix, slotText, fallbackIdx) {
+    var m = String(slotText || "").match(/(\d+)/);
+    return prefix + (m ? m[1] : String(fallbackIdx));
   }
 
   function AnimationController() {
@@ -119,6 +131,7 @@
       sidebarFirewall: byId("sidebar-firewall"),
       sidebarTimeline: byId("sidebar-timeline"),
       // Stage 1
+      draftBoard: byId("draft-board"),
       btnScenarioNormal: byId("btn-scenario-normal"),
       btnScenarioPivot: byId("btn-scenario-pivot"),
       draftStepBtns: document.querySelectorAll("[data-draft-step]"),
@@ -144,6 +157,8 @@
       fwLlmText: byId("fw-llm-text"),
       fwLlmResult: byId("fw-llm-result"),
       // Stage 3
+      svgStageWrap: byId("svg-stage-wrap"),
+      stage3Legend: byId("stage3-legend"),
       btnVisionOn: byId("btn-vision-on"),
       btnVisionOff: byId("btn-vision-off"),
       obstructionBtns: document.querySelectorAll("[data-obstruction]"),
@@ -182,15 +197,20 @@
       }
     }
 
+    function dismissTourBar() {
+      dom.tourBar.classList.add("is-hidden");
+      document.body.classList.remove("tour-active");
+      dom.btnStartTour.setAttribute("aria-pressed", "false");
+    }
+
     function cancelGuidedTour(reasonMsg) {
-      if (!state.tour.active) {
-        return;
-      }
+      var wasVisible =
+        state.tour.active ||
+        (dom.tourBar && !dom.tourBar.classList.contains("is-hidden"));
       state.tour.active = false;
       state.tour.paused = false;
-      dom.tourBar.classList.add("is-hidden");
-      dom.btnStartTour.setAttribute("aria-pressed", "false");
-      if (reasonMsg) {
+      dismissTourBar();
+      if (wasVisible && reasonMsg) {
         announce(reasonMsg);
       }
     }
@@ -351,6 +371,7 @@
     function buildStage3SvgMarkers() {
       var s3 = data.stage3Data;
       var layer = dom.svgVisionLayer;
+      var compact = isCompactMobileViewport();
       layer.innerHTML = "";
 
       function attachInspect(group, summaryText) {
@@ -377,6 +398,7 @@
         var eu = s3.enemyUnits[i];
         var g = createSvgEl("g", {});
         var strokeCol = eu.priority ? "#fbbf24" : "#ef4444";
+        var eCode = extractShortCode("E", eu.slot, i + 1);
         var summary =
           eu.slot +
           " · " +
@@ -419,33 +441,47 @@
             })
           );
         }
-        var labelW = eu.priority ? 250 : 196;
-        var labelY = eu.cy - eu.r - 36;
+        var labelW = compact ? (eu.priority ? 118 : 86) : (eu.priority ? 250 : 196);
+        var labelH = compact ? 50 : 28;
+        var labelY = compact
+          ? eu.cy - (eu.reticleR || eu.r) - labelH - 10
+          : eu.cy - eu.r - 36;
         g.appendChild(
           createSvgEl("rect", {
             x: eu.cx - labelW / 2,
             y: labelY,
             width: labelW,
-            height: 28,
-            rx: 6,
-            fill: "rgba(11, 16, 32, 0.88)",
+            height: labelH,
+            rx: compact ? 10 : 6,
+            fill: "rgba(11, 16, 32, 0.92)",
             stroke: strokeCol,
-            "stroke-width": 1.8,
+            "stroke-width": compact ? 3 : 1.8,
           })
         );
-        var txt = createSvgEl("text", {
+        var txtAttrs = {
           class: "svg-unit-label",
           x: eu.cx,
-          y: labelY + 19,
+          y: labelY + (compact ? 37 : 19),
           "text-anchor": "middle",
           fill: eu.priority ? "#fde68a" : "#fecaca",
-          "font-size": 15,
+          "font-size": compact ? 36 : 15,
           "font-weight": 700,
           "font-family": "system-ui, sans-serif",
-        });
-        txt.textContent = eu.priority
-          ? "PRIORITY: " + eu.name
-          : eu.slot.replace("Enemy ", "E") + " · " + eu.name;
+        };
+        if (compact) {
+          txtAttrs["paint-order"] = "stroke";
+          txtAttrs.stroke = "#0b1020";
+          txtAttrs["stroke-width"] = 7;
+          txtAttrs["stroke-linejoin"] = "round";
+        }
+        var txt = createSvgEl("text", txtAttrs);
+        txt.textContent = compact
+          ? eu.priority
+            ? eCode + " ★"
+            : eCode
+          : eu.priority
+            ? "PRIORITY: " + eu.name
+            : eCode + " · " + eu.name;
         g.appendChild(txt);
         attachInspect(g, summary);
         layer.appendChild(g);
@@ -456,6 +492,7 @@
         var au = s3.allyUnits[j];
         var ag = createSvgEl("g", {});
         var allyCol = au.active ? "#38bdf8" : "#22d3ee";
+        var aCode = extractShortCode("A", au.slot, j + 1);
         var aSummary =
           au.slot +
           " · " +
@@ -485,34 +522,48 @@
             "stroke-width": au.active ? 4.5 : 3,
           })
         );
-        var aLabelW = au.active ? 228 : 196;
+        var aLabelW = compact ? (au.active ? 118 : 86) : (au.active ? 228 : 196);
+        var aLabelH = compact ? 50 : 28;
         var aLabelX = Math.max(8, au.cx - aLabelW / 2);
-        var aLabelY = au.cy - au.r - 36;
+        var aLabelY = compact
+          ? au.cy - au.r - aLabelH - 10
+          : au.cy - au.r - 36;
         ag.appendChild(
           createSvgEl("rect", {
             x: aLabelX,
             y: aLabelY,
             width: aLabelW,
-            height: 28,
-            rx: 6,
-            fill: "rgba(11, 16, 32, 0.88)",
+            height: aLabelH,
+            rx: compact ? 10 : 6,
+            fill: "rgba(11, 16, 32, 0.92)",
             stroke: allyCol,
-            "stroke-width": 1.8,
+            "stroke-width": compact ? 3 : 1.8,
           })
         );
-        var aTxt = createSvgEl("text", {
+        var aTxtAttrs = {
           class: "svg-unit-label",
           x: aLabelX + aLabelW / 2,
-          y: aLabelY + 19,
+          y: aLabelY + (compact ? 37 : 19),
           "text-anchor": "middle",
           fill: "#bae6fd",
-          "font-size": 15,
+          "font-size": compact ? 36 : 15,
           "font-weight": 700,
           "font-family": "system-ui, sans-serif",
-        });
-        aTxt.textContent = au.active
-          ? "ACTIVE: " + au.name
-          : au.slot.replace("Ally ", "A") + " · " + au.name;
+        };
+        if (compact) {
+          aTxtAttrs["paint-order"] = "stroke";
+          aTxtAttrs.stroke = "#0b1020";
+          aTxtAttrs["stroke-width"] = 7;
+          aTxtAttrs["stroke-linejoin"] = "round";
+        }
+        var aTxt = createSvgEl("text", aTxtAttrs);
+        aTxt.textContent = compact
+          ? au.active
+            ? aCode + " ★"
+            : aCode
+          : au.active
+            ? "ACTIVE: " + au.name
+            : aCode + " · " + au.name;
         ag.appendChild(aTxt);
         attachInspect(ag, aSummary);
         layer.appendChild(ag);
@@ -549,33 +600,150 @@
             "stroke-width": sk.selected ? 4 : 2.5,
           })
         );
+        var sPillW = compact ? (sk.selected ? 110 : 96) : 64;
+        var sPillH = compact ? 48 : 22;
+        var sPillX = compact
+          ? Math.min(1360 - sPillW, Math.max(8, sk.cx - sPillW / 2))
+          : sk.cx - 32;
+        var sPillY = compact ? sk.y - sPillH - 6 : sk.y - 26;
         sg.appendChild(
           createSvgEl("rect", {
-            x: sk.cx - 32,
-            y: sk.y - 26,
-            width: 64,
-            height: 22,
-            rx: 5,
-            fill: "rgba(11, 16, 32, 0.92)",
+            x: sPillX,
+            y: sPillY,
+            width: sPillW,
+            height: sPillH,
+            rx: compact ? 8 : 5,
+            fill: "rgba(11, 16, 32, 0.94)",
             stroke: sk.color,
-            "stroke-width": 1.6,
+            "stroke-width": compact ? 2.8 : 1.6,
           })
         );
-        var sTxt = createSvgEl("text", {
+        var sTxtAttrs = {
           class: "svg-skill-label",
-          x: sk.cx,
-          y: sk.y - 10,
+          x: sPillX + sPillW / 2,
+          y: sPillY + (compact ? 35 : 16),
           "text-anchor": "middle",
           fill: "#ffffff",
-          "font-size": 14,
+          "font-size": compact ? 36 : 14,
           "font-weight": 700,
           "font-family": "system-ui, sans-serif",
-        });
+        };
+        if (compact) {
+          sTxtAttrs["paint-order"] = "stroke";
+          sTxtAttrs.stroke = "#0b1020";
+          sTxtAttrs["stroke-width"] = 7;
+          sTxtAttrs["stroke-linejoin"] = "round";
+        }
+        var sTxt = createSvgEl("text", sTxtAttrs);
         sTxt.textContent = sk.selected ? sk.id + " ★" : sk.id;
         sg.appendChild(sTxt);
         attachInspect(sg, skSummary);
         layer.appendChild(sg);
       }
+    }
+
+    function renderStage3Legend() {
+      if (!dom.stage3Legend) {
+        return;
+      }
+      var s3 = data.stage3Data;
+      dom.stage3Legend.innerHTML = "";
+
+      function slotNum(item) {
+        var m = String(item.slot || item.id || "").match(/(\d+)/);
+        return m ? Number(m[1]) : 99;
+      }
+
+      function addRow(groupLabel, items) {
+        var row = document.createElement("div");
+        row.className = "legend-row";
+        var title = document.createElement("span");
+        title.className = "legend-group-title";
+        title.textContent = groupLabel;
+        row.appendChild(title);
+
+        for (var i = 0; i < items.length; i += 1) {
+          (function (entry) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "legend-chip " + entry.chipClass;
+            btn.setAttribute("aria-label", entry.summary);
+
+            var codeSpan = document.createElement("span");
+            codeSpan.className = "legend-code";
+            codeSpan.textContent = entry.code;
+
+            var nameText = document.createTextNode(" " + entry.label);
+            btn.appendChild(codeSpan);
+            btn.appendChild(nameText);
+
+            var inspectFn = function () {
+              dom.inspectedUnitText.textContent = entry.summary;
+            };
+            btn.addEventListener("click", inspectFn);
+            btn.addEventListener("focus", inspectFn);
+            row.appendChild(btn);
+          })(items[i]);
+        }
+        dom.stage3Legend.appendChild(row);
+      }
+
+      var enemiesSorted = s3.enemyUnits.slice().sort(function (a, b) {
+        return slotNum(a) - slotNum(b);
+      });
+      var enemyItems = [];
+      for (var e = 0; e < enemiesSorted.length; e += 1) {
+        var eu = enemiesSorted[e];
+        var eCode = extractShortCode("E", eu.slot, e + 1);
+        enemyItems.push({
+          code: eu.priority ? eCode + " ★" : eCode,
+          label: eu.name,
+          chipClass: eu.priority ? "legend-chip-priority" : "legend-chip-enemy",
+          summary:
+            eu.slot +
+            " · " +
+            eu.name +
+            " (" +
+            eu.role +
+            ") · Tracked on 1881x892 Frame",
+        });
+      }
+      addRow("Enemies", enemyItems);
+
+      var alliesSorted = s3.allyUnits.slice().sort(function (a, b) {
+        return slotNum(a) - slotNum(b);
+      });
+      var allyItems = [];
+      for (var a = 0; a < alliesSorted.length; a += 1) {
+        var au = alliesSorted[a];
+        var aCode = extractShortCode("A", au.slot, a + 1);
+        allyItems.push({
+          code: au.active ? aCode + " ★" : aCode,
+          label: au.name,
+          chipClass: "legend-chip-ally",
+          summary:
+            au.slot +
+            " · " +
+            au.name +
+            " (" +
+            au.role +
+            ") · Tracked on 1881x892 Frame",
+        });
+      }
+      addRow("Allies", allyItems);
+
+      var skillItems = [];
+      for (var k = 0; k < s3.skills.length; k += 1) {
+        var sk = s3.skills[k];
+        var shortDesc = sk.label.replace(/^S\d+\s*·\s*/, "");
+        skillItems.push({
+          code: sk.selected ? sk.id + " ★" : sk.id,
+          label: shortDesc,
+          chipClass: sk.selected ? "legend-chip-skill-active" : "legend-chip-skill",
+          summary: sk.label + " · " + sk.status,
+        });
+      }
+      addRow("Skills", skillItems);
     }
 
     function renderStage3State() {
@@ -728,7 +896,7 @@
     }
 
     function stopReplayNow() {
-      if (state.tour.active) {
+      if (state.tour.active || (dom.tourBar && !dom.tourBar.classList.contains("is-hidden"))) {
         cancelGuidedTour("Guided tour stopped cleanly.");
       }
       resetSequenceVisuals(
@@ -840,6 +1008,29 @@
       }, delayMs);
     }
 
+    function scrollTourStepTarget(step) {
+      var targetEl = dom.visualStageCard;
+      if (step.stage === "stage1") {
+        targetEl = dom.draftBoard || dom.visualStageCard;
+      } else if (step.stage === "stage2") {
+        if (
+          window.innerWidth < 1100 &&
+          typeof step.triggerUnsafeIndex === "number" &&
+          step.triggerUnsafeIndex >= 0 &&
+          dom.sidebarFirewall
+        ) {
+          targetEl = dom.sidebarFirewall;
+        } else {
+          targetEl = dom.visualStageCard;
+        }
+      } else if (step.stage === "stage3") {
+        targetEl = dom.svgStageWrap || dom.visualStageCard;
+      }
+      window.requestAnimationFrame(function () {
+        scrollElementIntoView(targetEl, "center");
+      });
+    }
+
     function runTourStep(idx) {
       var step = data.guidedTourSteps[idx];
       state.tour.stepIndex = idx;
@@ -865,6 +1056,8 @@
         }
       }
 
+      scrollTourStepTarget(step);
+
       if (!state.tour.paused) {
         scheduleNextTourTick(step.durationMs);
       } else {
@@ -877,8 +1070,8 @@
       state.tour.active = true;
       state.tour.paused = false;
       dom.tourBar.classList.remove("is-hidden");
+      document.body.classList.add("tour-active");
       dom.btnStartTour.setAttribute("aria-pressed", "true");
-      scrollElementIntoView(dom.tourBar);
       runTourStep(0);
       announce("Started 45 second guided tour.");
     }
@@ -1016,9 +1209,23 @@
       resetSequenceVisuals();
     });
 
+    // Re-render responsive SVG markers when crossing the 640px mobile breakpoint
+    if (typeof window.matchMedia === "function") {
+      var mobileMq = window.matchMedia("(max-width: 639px)");
+      var onBreakpointChange = function () {
+        buildStage3SvgMarkers();
+      };
+      if (typeof mobileMq.addEventListener === "function") {
+        mobileMq.addEventListener("change", onBreakpointChange);
+      } else if (typeof mobileMq.addListener === "function") {
+        mobileMq.addListener(onBreakpointChange);
+      }
+    }
+
     // Initial Calm Render (No auto-play!)
     renderHeroAndMetrics();
     buildStage3SvgMarkers();
+    renderStage3Legend();
     renderStage1();
     renderStage2Firewall();
     renderStage3State();
