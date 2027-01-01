@@ -1,7 +1,7 @@
 """Multi-Profile Cython .pyd & PyInstaller Release Builder for Onmyoji Tactical Helper.
 
-Packages `OnmyojiHelper.exe` via PyInstaller across four standalone distribution profiles
-(three Cython 3.3 hardened `.pyd` native C-extension profiles and one unencrypted standard
+Packages `OnmyojiHelper.exe` via PyInstaller across three standalone distribution profiles
+(two Cython 3.3 hardened `.pyd` native C-extension profiles and one unencrypted standard
 Python module profile), applies profile-specific asset/credential isolation rules, and
 executes an automated post-build security, zero-log, and `--smoke-check` integrity audit.
 All terminal output uses pure English ASCII to prevent codepage garbling in Windows CMD
@@ -16,12 +16,7 @@ Supported Profiles (`--profile`):
                         Cython 3.3 hardened `.pyd` modules + converged `WARNING` log level
                         + local `.env` + `best.pt` + excludes `llama_cpp` and `.gguf`,
                         injecting `FORCE_LITE_ENGINE=1` for zero-VRAM rule inference.
-  3. `eval-sandbox`  -> `dist/OnmyojiHelper_Evaluation_Sandbox/`
-                        + `dist/OnmyojiHelper_EvalSandbox_Win64.zip` (+ `.sha256`)
-                        Cython 3.3 hardened `.pyd` modules + ZERO `.env` (`.env.example` only)
-                        + no UAC prompt + excludes heavy CV/LLM weights + `data/demo_default.flag`
-                        (launches Offline Evaluation Sandbox directly on double-click).
-  4. `standard-full` -> `dist/OnmyojiHelper_Standard_Full/`
+  3. `standard-full` -> `dist/OnmyojiHelper_Standard_Full/`
                         Standard unencrypted Python modules (skips Cython `.pyd` compilation)
                         + local `.env` + `best.pt` + bundled local `.gguf` (if present).
 """
@@ -130,27 +125,9 @@ PROFILES: dict[str, BuildProfileSpec] = {
         default_log_level="WARNING",
         create_win64_zip=False,
     ),
-    "eval-sandbox": BuildProfileSpec(
-        key="eval-sandbox",
-        menu_number="3",
-        title="Offline Evaluation Sandbox (Zero Credentials + Portable ZIP)",
-        output_folder_name="OnmyojiHelper_Evaluation_Sandbox",
-        compile_cython=True,
-        include_local_env=False,
-        include_yolo_weights=False,
-        include_local_gguf=False,
-        exclude_llama_cpp=True,
-        exclude_heavy_cv_runtime=True,
-        require_uac_admin=False,
-        write_demo_default_flag=True,
-        force_lite_engine=True,
-        default_log_level=None,
-        create_win64_zip=True,
-        zip_filename="OnmyojiHelper_EvalSandbox_Win64.zip",
-    ),
     "standard-full": BuildProfileSpec(
         key="standard-full",
-        menu_number="4",
+        menu_number="3",
         title="Standard Full Edition (Unencrypted + Local LLM)",
         output_folder_name="OnmyojiHelper_Standard_Full",
         compile_cython=False,
@@ -169,7 +146,7 @@ PROFILES: dict[str, BuildProfileSpec] = {
 
 MENU_TO_PROFILE: dict[str, str] = {spec.menu_number: key for key, spec in PROFILES.items()}
 
-# Mandatory across ALL 4 profiles (`hardened-full`, `hardened-lite`, `eval-sandbox`, `standard-full`)
+# Mandatory across ALL 3 profiles (`hardened-full`, `hardened-lite`, `standard-full`)
 # because Cython `.pyd` binaries hide Python-level imports from PyInstaller's static bytecode analyzer.
 COMMON_HIDDEN_IMPORTS: list[str] = [
     "win32gui",
@@ -920,7 +897,7 @@ def _copy_profile_assets(
                     stripped_gpu_dlls.append(fn)
         if stripped_gpu_dlls:
             print(
-                f"   [OK] Stripped unused GPU/CUDA DLLs from eval-sandbox "
+                f"   [OK] Stripped unused GPU/CUDA DLLs from lightweight bundle "
                 f"({stripped_bytes / (1024 * 1024):.1f} MB): {sorted(stripped_gpu_dlls)}"
             )
 
@@ -1104,7 +1081,7 @@ def _verify_release_integrity(
                     low_fn.startswith(pref) for pref in EVAL_SANDBOX_STRIPPED_GPU_DLL_PREFIXES
                 ):
                     raise AssertionError(
-                        f"CRITICAL: Unused GPU/CUDA DLL '{fn}' still present in eval-sandbox bundle!"
+                        f"CRITICAL: Unused GPU/CUDA DLL '{fn}' still present in lightweight bundle!"
                     )
 
     # 6. Execute live `.exe --smoke-check` subprocess before allowing `.zip` packaging
@@ -1179,20 +1156,18 @@ def _prompt_interactive_profile() -> str:
     print("      -> dist/OnmyojiHelper_Hardened_Full (Cython .pyd + .env + best.pt + .gguf)")
     print("  [2] Hardened Lite Edition (No LLM)")
     print("      -> dist/OnmyojiHelper_Hardened_Lite (Cython .pyd + .env + best.pt + Rule Tier)")
-    print("  [3] Offline Evaluation Sandbox")
-    print("      -> dist/OnmyojiHelper_Evaluation_Sandbox + EvalSandbox_Win64.zip + .sha256 (Zero .env, No UAC)")
-    print("  [4] Standard Full Edition (Unencrypted + Local LLM)")
+    print("  [3] Standard Full Edition (Unencrypted + Local LLM)")
     print("      -> dist/OnmyojiHelper_Standard_Full (Standard Python + .env + best.pt + .gguf)")
     print("============================================================================")
-    choice = input("Select edition [1-4, press Enter for default 3 (eval-sandbox)]: ").strip()
+    choice = input("Select edition [1-3, press Enter for default 2 (hardened-lite)]: ").strip()
     if not choice:
-        return "eval-sandbox"
+        return "hardened-lite"
     if choice in MENU_TO_PROFILE:
         return MENU_TO_PROFILE[choice]
     low = choice.lower()
     if low in PROFILES:
         return low
-    raise ValueError(f"Invalid selection '{choice}'. Expected 1, 2, 3, 4 or profile name.")
+    raise ValueError(f"Invalid selection '{choice}'. Expected 1, 2, 3 or profile name.")
 
 
 def resolve_profile_spec(args: argparse.Namespace, is_tty: bool | None = None) -> BuildProfileSpec:
@@ -1218,7 +1193,7 @@ def resolve_profile_spec(args: argparse.Namespace, is_tty: bool | None = None) -
         chosen_key = _prompt_interactive_profile()
         return PROFILES[chosen_key]
 
-    return PROFILES["eval-sandbox"]
+    return PROFILES["hardened-lite"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1229,7 +1204,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--profile",
         choices=[*PROFILES.keys(), *MENU_TO_PROFILE.keys()],
         default=None,
-        help="Target release edition: hardened-full | hardened-lite | eval-sandbox | standard-full (or 1..4).",
+        help="Target release edition: hardened-full | hardened-lite | standard-full (or 1..3).",
     )
     parser.add_argument(
         "--workers",

@@ -537,7 +537,7 @@
         value: "0",
         label: "External LLM API calls & browser OS clicks",
         context:
-          "All OCR, spatial tracking, and optional LLM commentary run locally with zero cloud LLM API keys or telemetry uploads. This browser interactive replay contains zero executable OS input drivers; the downloadable Windows Evaluation Sandbox also hard-blocks all OS mouse clicks in Virtual Red Mode.",
+          "All OCR, spatial tracking, and optional LLM commentary run locally with zero cloud LLM API keys or telemetry uploads. This browser interactive replay contains zero executable OS input drivers; the source --demo evaluation sandbox also hard-blocks all OS mouse clicks in Virtual Red Mode.",
       },
     ],
   };

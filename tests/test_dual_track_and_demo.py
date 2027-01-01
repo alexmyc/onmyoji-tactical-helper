@@ -259,11 +259,10 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     assert bat_text.isascii(), "build_release.bat must be 100% pure ASCII to prevent Windows CMD garbling!"
     assert "chcp 65001" in bat_text
 
-    # 1. Verify all 4 profile specs
+    # 1. Verify all 3 release profile specs
     assert set(build_release.PROFILES.keys()) == {
         "hardened-full",
         "hardened-lite",
-        "eval-sandbox",
         "standard-full",
     }
 
@@ -283,17 +282,6 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     assert p_hlite.include_local_env is True and p_hlite.exclude_llama_cpp is True
     assert p_hlite.force_lite_engine is True and p_hlite.default_log_level == "WARNING"
 
-    p_eval = build_release.resolve_profile_spec(
-        build_release.parse_args(["--profile", "eval-sandbox"]), is_tty=False
-    )
-    assert p_eval.output_folder_name == "OnmyojiHelper_Evaluation_Sandbox"
-    assert p_eval.compile_cython is True
-    assert p_eval.include_local_env is False
-    assert p_eval.write_demo_default_flag is True
-    assert p_eval.create_win64_zip is True
-    assert p_eval.zip_filename == "OnmyojiHelper_EvalSandbox_Win64.zip"
-    assert p_eval.require_uac_admin is False
-
     p_sfull = build_release.resolve_profile_spec(
         build_release.parse_args(["--profile", "standard-full"]), is_tty=False
     )
@@ -302,9 +290,9 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     assert p_sfull.include_local_env is True and p_sfull.include_local_gguf is True
     assert p_sfull.write_demo_default_flag is False and p_sfull.require_uac_admin is True
 
-    # Default (no --profile, non-TTY) must resolve safely to credential-free `eval-sandbox`
+    # Default (no --profile, non-TTY) resolves safely to rule-only `hardened-lite`
     p_default = build_release.resolve_profile_spec(build_release.parse_args([]), is_tty=False)
-    assert p_default.key == "eval-sandbox"
+    assert p_default.key == "hardened-lite"
 
     # 2. Verify GGUF discovery ignores `mmproj*` vision projectors and picks chat GGUF
     fake_lm = tmp_path / "lm_studio"
@@ -367,7 +355,7 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     # 4. Verify PyInstaller command includes hidden third-party dependencies per profile
     sample_mods = [("onmyoji_helper.app.bootstrap", "onmyoji_helper/app", "bootstrap.py")]
     sample_pyds = [("onmyoji_helper.app.bootstrap", "onmyoji_helper/app", "bootstrap.cp312-win_amd64.pyd")]
-    for prof_key in ("hardened-full", "hardened-lite", "eval-sandbox", "standard-full"):
+    for prof_key in ("hardened-full", "hardened-lite", "standard-full"):
         spec = build_release.PROFILES[prof_key]
         cmd = build_release.build_pyinstaller_command(
             project_root=str(root_dir),
@@ -404,20 +392,10 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
         ):
             assert f"--hidden-import={req_common}" in joined, f"Missing {req_common} in {prof_key}"
 
-        if prof_key == "eval-sandbox":
-            assert "--hidden-import=rapidocr_onnxruntime" in joined
-            assert "--hidden-import=onnxruntime" in joined
-            assert "--collect-all=rapidocr_onnxruntime" in joined
-            assert "--collect-binaries=onnxruntime" in joined
-            assert "--exclude-module=ultralytics" in joined
-            assert "--exclude-module=torch" in joined
-            assert "--exclude-module=llama_cpp" in joined
-
-        if prof_key in ("hardened-full", "hardened-lite", "standard-full"):
-            for req_cv in ("ultralytics", "rapidocr_onnxruntime", "onnxruntime", "torch", "torchvision"):
-                assert f"--hidden-import={req_cv}" in joined
-            assert "--collect-all=ultralytics" in joined
-            assert "--collect-all=rapidocr_onnxruntime" in joined
+        for req_cv in ("ultralytics", "rapidocr_onnxruntime", "onnxruntime", "torch", "torchvision"):
+            assert f"--hidden-import={req_cv}" in joined
+        assert "--collect-all=ultralytics" in joined
+        assert "--collect-all=rapidocr_onnxruntime" in joined
 
         if prof_key in ("hardened-full", "standard-full"):
             assert "--collect-all=llama_cpp" in joined
@@ -427,14 +405,14 @@ def test_four_release_profiles_pure_ascii_and_dotenv_rewriting(tmp_path: Path) -
     # 5. Verify streaming `.sha256` sidecar generation produces pure-ASCII sha256sum format
     import hashlib
 
-    sample_zip = tmp_path / "OnmyojiHelper_EvalSandbox_Win64.zip"
+    sample_zip = tmp_path / "OnmyojiHelper_Hardened_Lite.zip"
     sample_zip.write_bytes(b"PK\x03\x04_sample_sandbox_payload")
     sidecar_path, digest = build_release.write_sha256_sidecar(str(sample_zip))
     sidecar_text = Path(sidecar_path).read_text(encoding="utf-8")
     assert sidecar_path == f"{sample_zip}.sha256"
     assert sidecar_text.isascii()
     assert digest == hashlib.sha256(sample_zip.read_bytes()).hexdigest()
-    assert sidecar_text == f"{digest}  OnmyojiHelper_EvalSandbox_Win64.zip\n"
+    assert sidecar_text == f"{digest}  OnmyojiHelper_Hardened_Lite.zip\n"
 
 
 def test_smoke_check_cli_exits_zero() -> None:

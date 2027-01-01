@@ -1,6 +1,6 @@
 # Release Notes — `v2.2.0` (Final Official Release)
 
-**Onmyoji Tactical Helper (`v2.2.0`)** consolidates 7 packages organized across 3 dependency tiers (with composition-time lazy factory wiring in the evaluation sandbox UI), deterministic action-plan isolation, state-gated cutscene & transformation watchdogs, dual-path fast match settlement, epoch-guarded local Gemma-4 memory lifecycle reclamation, 1:1 mixed-DPI/negative-origin coordinate projection, and dual-source HR Live Evaluation Sandbox into a single verified release.
+**Onmyoji Tactical Helper (`v2.2.0`)** consolidates 7 packages organized across 3 dependency tiers (with composition-time lazy factory wiring in the evaluation sandbox UI), deterministic action-plan isolation, state-gated cutscene & transformation watchdogs, dual-path fast match settlement, epoch-guarded local Gemma-4 memory lifecycle reclamation, 1:1 mixed-DPI/negative-origin coordinate projection, and a zero-install HR Interactive Browser Showcase into a single verified release.
 
 ---
 
@@ -19,25 +19,17 @@
 - **Non-Blocking Entry & Double-Epoch GPU/RAM Reclamation**
   - `ensure_battle_ready()` decouples HUD startup (`2.78 ms` readiness alongside a `1.5s` simulated GGUF load) from background `LLMAsyncLoader` initialization, while `ModelLifecycleManager` double-checks `_lifecycle_epoch` before engine construction and mounting, freeing **`2,746.7–2,747.5 MB`** private commit (`scripts/run_benchmarks.py`) via post-join `Llama.close()`, CUDA cache purge, and Win32 working-set trimming (**`2,756.34 MB` RSS reclaimed (peak `2,895.36 MB`)**, `+0.30 MB` drift across 9/9 stress unloads on the test host).
 - **1:1 Mixed-DPI, Negative-Origin Multi-Monitor Geometry & Security Isolation**
-  - Shared `GetClientRect + ClientToScreen` / `project_cropped_to_physical_client()` mapping handles `100%–200%` DPI scaling, negative secondary monitor coordinates (`x < 0`), `16:10` letterboxes, symmetric-only `crop_black_borders()`, `0 px²` exterior `AITacticalUI` docking, and `HWND_TOPMOST` `BattleOverlayUI` Z-order recovery. Frozen binaries enforce **Zero-Log by default**, packaged `.env` files filter strictly against a 12-key allowlist, and the public sandbox strips credentials (`0` `.env`), strips unused CUDA DLLs (`746.2 MB`), runs standard-user (`0` UAC), guards desktop fallback capture with Win32 `WindowFromPoint` occlusion checks, and hard-blocks physical `SendInput` clicks in Virtual Red Mode (`0` physical clicks).
+  - Shared `GetClientRect + ClientToScreen` / `project_cropped_to_physical_client()` mapping handles `100%–200%` DPI scaling, negative secondary monitor coordinates (`x < 0`), `16:10` letterboxes, symmetric-only `crop_black_borders()`, `0 px²` exterior `AITacticalUI` docking, and `HWND_TOPMOST` `BattleOverlayUI` Z-order recovery. Frozen binaries enforce **Zero-Log by default**, packaged `.env` files filter strictly against a 12-key allowlist, and the `--demo` source sandbox guards desktop fallback capture with Win32 `WindowFromPoint` occlusion checks and hard-blocks physical `SendInput` clicks in Virtual Red Mode (`0` physical clicks).
 
 ---
 
-## Portable Evaluation Sandbox Download (`v2.2.0`)
+## Interactive Browser Showcase (`v2.2.0` — No Download Required)
 
-| Artifact | Size | Verification / Policy |
-| :--- | :---: | :--- |
-| [**`OnmyojiHelper_EvalSandbox_Win64.zip`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_EvalSandbox_Win64.zip) | `133.85 MB` (`140,348,064 bytes`) | `37/37` Cython `.pyd` · `0` `.env` · `0` `.log` · No UAC · Virtual Red Mode (`0` physical clicks) · `--smoke-check` exit `0` |
-| [**`OnmyojiHelper_EvalSandbox_Win64.zip.sha256`**](https://github.com/alexmyc/onmyoji-tactical-helper/releases/latest/download/OnmyojiHelper_EvalSandbox_Win64.zip.sha256) | Pure-ASCII sidecar | **`bc7cb5687ccefadde336649c277af4bc8e9849c7f0185e0077f7cf6a3fc70d1a`** |
+Hiring managers and non-technical reviewers can evaluate the full workflow directly in Chrome, Edge, or mobile browsers with zero installation, zero downloads, and zero OS input:
 
-Verify locally in PowerShell after download:
-
-```powershell
-Get-FileHash .\OnmyojiHelper_EvalSandbox_Win64.zip -Algorithm SHA256
-# Expected: BC7CB5687CCEFADDE336649C277AF4BC8E9849C7F0185E0077F7CF6A3FC70D1A
-```
-
-*(Note: Because `OnmyojiHelper.exe` is an unsigned open-source build without a commercial Authenticode certificate, Windows Defender SmartScreen may show a prompt on first launch; verify the `.sha256` checksum above first, then click **More info -> Run anyway**.)*
+- **Launch Live HR Showcase (GitHub Pages):** [**`https://alexmyc.github.io/onmyoji-tactical-helper/`**](https://alexmyc.github.io/onmyoji-tactical-helper/) *(or open `docs/index.html` offline)*
+- **Includes:** Stage 1 (`Read & Adapt` Draft/OCR auto-pivot), Stage 2 (`Think & Advise` with `Try an Unsafe AI Suggestion` Rule Engine firewall demo), Stage 3 (`Preview Safe Action` pixel-aligned SVG tracking + two-step virtual execution + cutscene obstruction guard), and an optional 45-second Guided Tour.
+- *(For developers testing locally from source: `pip install numpy opencv-python && python run_app.py --demo`.)*
 
 ---
 
@@ -59,4 +51,4 @@ Get-FileHash .\OnmyojiHelper_EvalSandbox_Win64.zip -Algorithm SHA256
 - Windows `10/11` is required for live capture (`BitBlt`/`DWM`), `WS_EX_NOACTIVATE` HUD compositing, and user-space `SendInput` automation; perception ROIs target `16:9` / `16:10` layouts without corner occlusion.
 - Bundled `YOLOv8n` weights (`99.5% mAP@50` on a 20-box checkpoint validation split across 16 training scenes in [docs/model_artifacts/](docs/model_artifacts/)) represent a compact personal dataset rather than universal generalization across unseen skins or heavy VFX.
 - Emergency hotkey monitoring polls at `50 ms` intervals in user space rather than hard real-time kernel hooks; Cython `.pyd` compilation (`Source Code Hardening`) and NumPy XOR cache obfuscation deter casual inspection rather than determined reverse engineering.
-- **License & Responsible Use**: Distributed under [GNU AGPL-3.0-or-later](LICENSE) in alignment with `ultralytics` (`AGPL-3.0`). Automated clicking against live online game clients may violate publisher Terms of Service (ToS); `eval-sandbox` hard-blocks all OS physical clicks (`0 physical clicks`). Game screenshots in [`docs/image/`](docs/image/) are for non-commercial technical demonstration only; all game assets and trademarks belong to **NetEase Games**.
+- **License & Responsible Use**: Distributed under [GNU AGPL-3.0-or-later](LICENSE) in alignment with `ultralytics` (`AGPL-3.0`). Automated clicking against live online game clients may violate publisher Terms of Service (ToS); both the interactive browser showcase and `--demo` source sandbox hard-block all OS physical clicks (`0 physical clicks`). Game screenshots in [`docs/image/`](docs/image/) are for non-commercial technical demonstration only; all game assets and trademarks belong to **NetEase Games** and their respective rights holders.
