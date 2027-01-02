@@ -1014,7 +1014,6 @@
         targetEl = dom.draftBoard || dom.visualStageCard;
       } else if (step.stage === "stage2") {
         if (
-          window.innerWidth < 1100 &&
           typeof step.triggerUnsafeIndex === "number" &&
           step.triggerUnsafeIndex >= 0 &&
           dom.sidebarFirewall

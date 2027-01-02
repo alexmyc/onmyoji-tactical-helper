@@ -300,7 +300,7 @@ Every build passes automated post-build audits verifying clean root layout (`['O
 
 ```text
 onmyoji-tactical-helper/
-├── README.md                          # System overview, v2.2.0 60s HR YouTube evaluation guide & benchmarks
+├── README.md                          # System overview, v2.2.0 45s interactive browser showcase & benchmarks
 ├── RELEASE_NOTES_v2.2.0.md            # Official v2.2.0 release notes, checksums & validation summary
 ├── SECURITY.md                        # ISO/IEC 27001 & OWASP credential isolation, Virtual Red & safety governance
 ├── .env.example                       # Optional private cloud sync & license config template
